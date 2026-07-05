@@ -1,0 +1,48 @@
+#pragma once
+// telemetry.h  — グローバルテレメトリ状態（mutex保護）
+// Port 80 WebSocket が読み取り、各ツール関数が更新する
+
+#include <stdint.h>
+#include <stdbool.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+
+#define TELEM_MSG_LEN  256
+#define TELEM_TOOL_LEN  64
+
+typedef struct {
+    int   motor_l;                    // モーター左  -100〜+100
+    int   motor_r;                    // モーター右  -100〜+100
+    int   claw_angle;                 // サーボ角度  0=デタッチ, 30〜170
+    int   rssi;                       // WiFi RSSI dBm
+    int   heap_free;                  // ヒープ空き bytes
+    char  last_tool[TELEM_TOOL_LEN]; // 最後に呼ばれたツール名
+    char  msg_in [TELEM_MSG_LEN];    // 最後に受け取ったTelegramメッセージ
+    char  msg_out[TELEM_MSG_LEN];    // 最後に送ったTelegramメッセージ
+    int   tof_mm;                      // ToF距離 mm  (-1 = 未計測)
+    int   line[4];                     // ライントレースセンサ4ch 生値 (-1 = 未取得)
+    int   vbat_mv;                     // バッテリー電圧 mV (INA226)  (-1 = 未取得/非搭載)
+    // IMU (MPU6886)
+    float imu_ax, imu_ay, imu_az;    // 加速度 [g]
+    float imu_gx, imu_gy, imu_gz;    // 角速度 [deg/s]
+    bool  imu_ok;                    // センサー有効フラグ
+    SemaphoreHandle_t mutex;
+} mimi_telemetry_t;
+
+// 初期化（mimi.c の app_main で呼ぶ）
+void telemetry_init(void);
+
+// 各ツール関数から呼ぶ更新API
+void telemetry_set_motor   (int left, int right);
+void telemetry_set_claw    (int angle);
+void telemetry_set_last_tool(const char *name);
+void telemetry_set_msg_in  (const char *msg);
+void telemetry_set_msg_out (const char *msg);
+void telemetry_set_tof     (int mm);
+void telemetry_set_line    (int c0, int c1, int c2, int c3);
+void telemetry_set_vbat    (int mv);
+void telemetry_set_imu     (float ax, float ay, float az,
+                             float gx, float gy, float gz);
+
+// WebSocket broadcast用JSONシリアライズ（最大lenバイト書き込む）
+int  telemetry_to_json(char *buf, size_t len);

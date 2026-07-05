@@ -1,0 +1,578 @@
+#include "dashboard_server.h"
+#include "telemetry.h"
+#include "sensors/imu_mpu6886.h"
+#include "tools/tool_robot.h"
+#include "cam_stream_server.h"
+#include "camera/camera_driver.h"
+#include "vision/course_preview.h"
+
+#include <string.h>
+#include <stdio.h>
+#include "esp_log.h"
+#include "esp_http_server.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "cJSON.h"
+
+static const char *TAG = "dash_srv";
+
+static httpd_handle_t s_server = NULL;
+
+/* ------------------------------------------------------------------ */
+/* 埋め込み HTML                                                        */
+/* ------------------------------------------------------------------ */
+static const char DASHBOARD_HTML[] =
+"<!DOCTYPE html><html lang='ja'><head>"
+"<meta charset='UTF-8'>"
+"<meta name='viewport' content='width=device-width,initial-scale=1'>"
+"<title>DMC AI-Mobility Challenge #1</title>"
+"<style>"
+":root{--bg:#0d1117;--card:#161b22;--card2:#1c2330;--bd:#2a3340;--tx:#e6edf3;"
+"--mut:#8b949e;--acc:#3fb0ff;--val:#7ee787;--warn:#e3b341;--crit:#f85149;--ok:#3fb950}"
+"*{box-sizing:border-box;margin:0;padding:0}"
+"html,body{height:100%}"
+"body{font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:var(--bg);"
+"color:var(--tx);font-size:15px;padding:10px;max-width:1600px;margin:0 auto}"
+/* ヘッダー */
+".top{display:flex;align-items:center;gap:14px;margin-bottom:10px;flex-wrap:wrap}"
+".top h1{font-size:1.35em;font-weight:700;letter-spacing:.5px;color:#fff;display:flex;align-items:center;gap:8px}"
+".top h1 .dot{width:10px;height:10px;border-radius:50%;background:var(--crit);box-shadow:0 0 8px var(--crit)}"
+".top h1 .dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}"
+".spacer{flex:1}"
+".meta{font-size:.72em;color:var(--mut);text-align:right;line-height:1.4}"
+/* バッテリー大表示 */
+".bat{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--bd);"
+"border-radius:12px;padding:8px 16px}"
+".bat .ico{font-size:1.6em}"
+".bat .v{font-size:1.9em;font-weight:700;font-variant-numeric:tabular-nums;line-height:1}"
+".bat .sub{font-size:.7em;color:var(--mut);margin-top:2px}"
+".bat.ok .v{color:var(--ok)} .bat.warn .v{color:var(--warn)} .bat.crit .v{color:var(--crit)}"
+".bat.na .v{color:var(--mut);font-size:1.3em}"
+".bat.crit{border-color:var(--crit);animation:pulse 1s infinite}"
+"@keyframes pulse{50%{background:#2a1416}}"
+/* レイアウト */
+".wrap{display:grid;grid-template-columns:1.3fr 1fr;gap:12px;align-items:start}"
+"@media(max-width:900px){.wrap{grid-template-columns:1fr}}"
+".col{display:flex;flex-direction:column;gap:12px}"
+".card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px 14px}"
+".card>h2{font-size:.82em;text-transform:uppercase;letter-spacing:1px;color:var(--acc);"
+"margin-bottom:8px;display:flex;align-items:center;gap:8px}"
+".card>h2 .r{margin-left:auto;font-size:1em;color:var(--mut);text-transform:none;letter-spacing:0}"
+/* データ行 */
+".rows{display:grid;grid-template-columns:1fr 1fr;gap:2px 18px}"
+".row{display:flex;justify-content:space-between;font-size:.9em;padding:3px 0;border-bottom:1px solid #1e2530}"
+".row>span:first-child{color:var(--mut)}"
+".val{color:var(--val);font-variant-numeric:tabular-nums;font-family:ui-monospace,monospace}"
+/* カメラ */
+".cam-wrap{width:100%;aspect-ratio:4/3;background:#000;border-radius:8px;overflow:hidden;position:relative}"
+".cam-wrap img{width:100%;height:100%;object-fit:contain;display:block}"
+".cam-off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#444;font-size:1.1em}"
+".cam-row{display:flex;align-items:center;gap:8px;margin-top:8px;font-size:.9em}"
+".cam-row>span:first-child{min-width:4.5em;color:var(--mut)}"
+".szb{flex:1;padding:8px 0;background:var(--card2);border:1px solid var(--bd);color:var(--acc);"
+"border-radius:7px;cursor:pointer;font-size:.9em}"
+".szb.active{background:var(--acc);border-color:var(--acc);color:#04121f;font-weight:700}"
+"input[type=range]{flex:1;accent-color:var(--acc);height:22px}"
+/* ボタン全般 */
+".btn{padding:11px 0;background:var(--card2);border:1px solid var(--bd);color:var(--tx);"
+"border-radius:8px;cursor:pointer;font-size:.95em;font-family:inherit}"
+".btn:active{filter:brightness(1.3)}"
+".btn.big{width:100%;padding:15px 0;font-size:1.1em;font-weight:700}"
+".btn.on{background:var(--ok);border-color:var(--ok);color:#04121f}"
+".btn.amber{color:var(--warn)} .btn.amber.on{background:var(--warn);color:#1a1400}"
+".brow{display:flex;gap:8px;margin-top:8px}"
+".brow .btn{flex:1}"
+/* RC パッド */
+".rc{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;max-width:230px;margin:0 auto}"
+".rc button{aspect-ratio:1;background:var(--card2);border:1px solid var(--bd);color:var(--acc);"
+"font-size:1.5em;border-radius:9px;cursor:pointer;touch-action:manipulation}"
+".rc button:active,.rc button.pressed{background:var(--acc);color:#04121f}"
+".rc .blank{visibility:hidden}"
+".hint{font-size:.72em;color:#6b7684;margin-top:6px}"
+".stat{font-size:.9em;color:var(--val);margin-top:8px;text-align:center;font-family:ui-monospace,monospace}"
+"</style>"
+"</head><body>"
+/* ===== ヘッダー（タイトル＋大きな電池表示＋メタ情報） ===== */
+"<div class='top'>"
+"<h1><span class='dot' id='ws-dot'></span>DMC AI-Mobility Challenge #1</h1>"
+"<div class='bat na' id='bat-box'><span class='ico'>&#128267;</span>"
+"<div><div class='v' id='bat'>-- V</div><div class='sub' id='bat-sub'>battery</div></div></div>"
+"<div class='spacer'></div>"
+"<div class='meta'>RSSI <span id='rssi'>--</span> &nbsp; Heap <span id='heap'>--</span>"
+"<br>build " __DATE__ " " __TIME__ "</div>"
+"</div>"
+
+"<div class='wrap'>"
+
+/* ===== 左カラム: カメラ ===== */
+"<div class='col'>"
+"<div class='card'>"
+"<h2>Camera <span class='r' id='cam-fps'>---</span></h2>"
+"<div class='cam-wrap'><img id='cam-img' src='' crossorigin='anonymous' onerror='camErr()'>"
+"<div class='cam-off' id='cam-off'>&#128247; Camera OFF</div></div>"
+"<div class='cam-row'>"
+"<button class='btn on' id='cam-btn' onclick='toggleCam()' style='flex:1'>Camera ON</button>"
+"</div>"
+"<div class='cam-row'><span>解像度</span>"
+"<button class='szb' data-sz='qvga' onclick=\"setSize('qvga')\">QVGA</button>"
+"<button class='szb' data-sz='vga' onclick=\"setSize('vga')\">VGA</button>"
+"<button class='szb' data-sz='svga' onclick=\"setSize('svga')\">SVGA</button>"
+"</div>"
+"<div class='cam-row'><span>画質</span>"
+"<input type='range' id='q-slider' min='8' max='40' value='25' oninput='setQ(this.value)'>"
+"<span id='q-val' style='min-width:5.5em;text-align:right'>25 (中)</span>"
+"</div>"
+"<div class='hint'>※数値が小さいほど高画質（フレームは大きくFPSは下がる）</div>"
+"</div>"
+"</div>"
+
+/* ===== 右カラム: 走行制御・RC・センサー ===== */
+"<div class='col'>"
+
+/* ライントレース走行 */
+"<div class='card'>"
+"<h2>ライントレース走行</h2>"
+"<button class='btn big' id='lf-btn' onclick='toggleLF()'>ライントレース走行: OFF</button>"
+"<div class='stat' id='lineoff'>横ずれ: ---</div>"
+"<div class='cam-row'><span>左PWM</span>"
+"<input type='range' id='lfl' min='0' max='100' value='60' oninput='setLFB()'>"
+"<span id='lfl-v' style='min-width:2.2em;text-align:right'>60</span></div>"
+"<div class='cam-row'><span>右PWM</span>"
+"<input type='range' id='lfr' min='0' max='100' value='60' oninput='setLFB()'>"
+"<span id='lfr-v' style='min-width:2.2em;text-align:right'>60</span></div>"
+"<div class='cam-row'><span>操舵ゲイン</span>"
+"<input type='range' id='lfkp' min='4' max='40' value='20' oninput='setLFB()'>"
+"<span id='lfkp-v' style='min-width:2.2em;text-align:right'>20</span></div>"
+"<button class='btn amber' id='pv-btn' onclick='togglePV()' style='width:100%;margin-top:8px'>"
+"カメラ先読み速度調整: OFF</button>"
+"<div class='hint'>※直進は左右PWM差で調整。急カーブが曲がれない時は操舵ゲインを上げる</div>"
+"</div>"
+
+/* RC操作 */
+"<div class='card'>"
+"<h2>RC操作</h2>"
+"<div class='rc'>"
+"<div class='blank'></div>"
+"<button onpointerdown=\"rc('fwd')\" onpointerup=\"rc('stop')\">&#9650;</button>"
+"<div class='blank'></div>"
+"<button onpointerdown=\"rc('left')\" onpointerup=\"rc('stop')\">&#9664;</button>"
+"<button onclick=\"rc('stop')\">&#9632;</button>"
+"<button onpointerdown=\"rc('right')\" onpointerup=\"rc('stop')\">&#9654;</button>"
+"<div class='blank'></div>"
+"<button onpointerdown=\"rc('back')\" onpointerup=\"rc('stop')\">&#9660;</button>"
+"<div class='blank'></div>"
+"</div>"
+"<div class='brow'>"
+"<button class='btn' onclick=\"sendWs({cmd:'claw',action:'open'})\">Claw OPEN</button>"
+"<button class='btn' onclick=\"sendWs({cmd:'servo_park'})\">Park</button>"
+"<button class='btn' onclick=\"sendWs({cmd:'claw',action:'close'})\">Claw CLOSE</button>"
+"</div>"
+/* クロー開閉角度の設定 */
+"<div class='cam-row'><span>Open角</span>"
+"<input type='range' id='cao' min='20' max='160' value='30' oninput='setClaw()'>"
+"<span id='cao-v' style='min-width:2.5em;text-align:right'>30°</span></div>"
+"<div class='cam-row'><span>Close角</span>"
+"<input type='range' id='cac' min='20' max='165' value='155' oninput='setClaw()'>"
+"<span id='cac-v' style='min-width:2.5em;text-align:right'>155°</span></div>"
+"</div>"
+
+/* センサー */
+"<div class='card'>"
+"<h2>センサー <span class='r' id='tool'>---</span></h2>"
+"<div class='rows'>"
+"<div class='row'><span>Motor</span><span class='val' id='motor'>--</span></div>"
+"<div class='row'><span>Claw</span><span class='val' id='claw'>--</span></div>"
+"<div class='row'><span>ToF</span><span class='val' id='tof'>--</span></div>"
+"<div class='row'><span>ax</span><span class='val' id='ax'>--</span></div>"
+"<div class='row'><span>ay</span><span class='val' id='ay'>--</span></div>"
+"<div class='row'><span>az</span><span class='val' id='az'>--</span></div>"
+"<div class='row'><span>gx</span><span class='val' id='gx'>--</span></div>"
+"<div class='row'><span>gy</span><span class='val' id='gy'>--</span></div>"
+"<div class='row'><span>gz</span><span class='val' id='gz'>--</span></div>"
+"</div>"
+"<div class='row'><span>Line H1-H4</span><span class='val' id='line'>--</span></div>"
+"</div>"
+
+/* ロギング（センサCSV＋録画） */
+"<div class='card'>"
+"<h2>ロギング <span class='r' id='rec-stat'>OFF</span></h2>"
+"<button class='btn big' id='rec-btn' onclick='toggleRec()'>記録: OFF</button>"
+"<div class='hint'>ONでセンサCSV＋（カメラON時は）映像webmをブラウザに記録。"
+"OFFにすると自動ダウンロード。デフォルトOFF。</div>"
+"</div>"
+
+"</div>"  /* end right col */
+"</div>"  /* end .wrap */
+
+"<script>"
+/* WebSocket */
+"var ws=null,wsReady=false;"
+"function wsDot(on){var d=document.getElementById('ws-dot');if(d)d.className='dot'+(on?' on':'');}"
+"function openWs(){"
+"  ws=new WebSocket('ws://'+location.hostname+'/ws');"
+"  ws.onopen=function(){wsReady=true;wsDot(1);};"
+"  ws.onclose=function(){wsReady=false;wsDot(0);setTimeout(openWs,2000);};"
+"}"
+"openWs();"
+"function sendWs(o){if(wsReady)ws.send(JSON.stringify(o));}"
+"function rc(d){if(d==='stop')sendWs({cmd:'stop'});else sendWs({cmd:'drive',speed:70,dir:d});}"
+/* ライントレース走行 ON/OFF。状態は /telemetry の linefollow で同期（自動OFFも反映） */
+"var lfState=false;"
+"function toggleLF(){sendWs({cmd:'linefollow',on:!lfState});}"
+"function updLF(v){lfState=!!v;var b=document.getElementById('lf-btn');if(b){"
+"  b.textContent='ライントレース走行: '+(lfState?'ON':'OFF');"
+"  b.className='btn big'+(lfState?' on':'');}}"
+/* カメラ先読み速度調整 */
+"var pvState=false;"
+"function togglePV(){sendWs({cmd:'preview',on:!pvState});}"
+"function updPV(v,s){pvState=!!v;var b=document.getElementById('pv-btn');if(b){"
+"  b.textContent='カメラ先読み速度調整: '+(pvState?('ON  速度'+s+'%'):'OFF');"
+"  b.className='btn amber'+(pvState?' on':'');}}"
+/* バッテリー電圧表示（セル数を自動判定し1セル電圧で色分け） */
+"function updBat(mv){var box=document.getElementById('bat-box');"
+"  if(mv==null||mv<0){set('bat','-- V');set('bat-sub','監視なし');box.className='bat na';return;}"
+"  var v=mv/1000,cells=Math.max(1,Math.round(v/3.7)),pc=v/cells;"
+"  var cls=pc>=3.7?'ok':pc>=3.5?'warn':'crit';"
+"  set('bat',v.toFixed(2)+'V');set('bat-sub',cells+'S  '+pc.toFixed(2)+'V/セル');"
+"  box.className='bat '+cls;}"
+/* ベースPWM左右独立スライダー */
+"var lfbTimer=null;"
+"function setLFB(){"
+"  var l=+document.getElementById('lfl').value,r=+document.getElementById('lfr').value,k=+document.getElementById('lfkp').value;"
+"  set('lfl-v',l);set('lfr-v',r);set('lfkp-v',k);"
+"  clearTimeout(lfbTimer);lfbTimer=setTimeout(function(){sendWs({cmd:'lfbase',l:l,r:r,kp:k});},120);"
+"}"
+/* 起動時に firmware の値をスライダーへ1回だけ反映 */
+"var lfbInit=false;"
+"function initLFB(l,r,k){if(lfbInit)return;lfbInit=true;"
+"  var el=document.getElementById('lfl'),er=document.getElementById('lfr'),ek=document.getElementById('lfkp');"
+"  if(el){el.value=l;set('lfl-v',l);}if(er){er.value=r;set('lfr-v',r);}"
+"  if(ek&&k!=null){ek.value=k;set('lfkp-v',k);}}"
+/* クロー開閉角度 */
+"var clawTimer=null;"
+"function setClaw(){var o=+document.getElementById('cao').value,c=+document.getElementById('cac').value;"
+"  set('cao-v',o+'°');set('cac-v',c+'°');"
+"  clearTimeout(clawTimer);clawTimer=setTimeout(function(){sendWs({cmd:'clawcfg',open:o,close:c});},150);}"
+"var clawInit=false;"
+"function initClaw(o,c){if(clawInit)return;clawInit=true;"
+"  var eo=document.getElementById('cao'),ec=document.getElementById('cac');"
+"  if(eo&&o!=null){eo.value=o;set('cao-v',o+'°');}if(ec&&c!=null){ec.value=c;set('cac-v',c+'°');}}"
+/* ===== ロギング（センサCSV＋映像webm、全てブラウザ側） ===== */
+"var recOn=false,recRows=[],mediaRec=null,recChunks=[],recCanvas=null,recDrawT=null;"
+"function ts2(){return new Date().toISOString().replace(/[:.]/g,'-').slice(0,19);}"
+"function dlBlob(b,name){var a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=name;"
+"  document.body.appendChild(a);a.click();document.body.removeChild(a);"
+"  setTimeout(function(){URL.revokeObjectURL(a.href);},2000);}"
+"function startVideo(){try{var img=document.getElementById('cam-img');"
+"  recCanvas=document.createElement('canvas');var cx=recCanvas.getContext('2d');"
+"  recCanvas.width=img.naturalWidth||640;recCanvas.height=img.naturalHeight||480;"
+"  recDrawT=setInterval(function(){try{if(img.naturalWidth){recCanvas.width=img.naturalWidth;"
+"    recCanvas.height=img.naturalHeight;cx.drawImage(img,0,0);}}catch(e){}},66);"
+"  var st=recCanvas.captureStream(15);recChunks=[];"
+"  try{mediaRec=new MediaRecorder(st,{mimeType:'video/webm'});}catch(e){mediaRec=new MediaRecorder(st);}"
+"  mediaRec.ondataavailable=function(e){if(e.data&&e.data.size>0)recChunks.push(e.data);};"
+"  mediaRec.onstop=function(){if(recChunks.length)dlBlob(new Blob(recChunks,{type:'video/webm'}),'video_'+ts2()+'.webm');};"
+"  mediaRec.start(1000);}catch(e){console.log('video rec unavailable',e);mediaRec=null;}}"
+"function stopVideo(){if(recDrawT){clearInterval(recDrawT);recDrawT=null;}"
+"  if(mediaRec&&mediaRec.state!=='inactive'){try{mediaRec.stop();}catch(e){}}mediaRec=null;}"
+"function toggleRec(){if(recOn){"
+"    recOn=false;"
+"    if(recRows.length>1)dlBlob(new Blob([recRows.join('\\n')],{type:'text/csv'}),'sensorlog_'+ts2()+'.csv');"
+"    stopVideo();"
+"  }else{"
+"    recOn=true;recRows=['t_ms,motor_l,motor_r,claw,tof_mm,vbat_mv,H1,H2,H3,H4,lineoff,cam_fps,rssi,ax,ay,az,gx,gy,gz,linefollow,pvs'];"
+"    if(camOn)startVideo();"
+"  }"
+"  var b=document.getElementById('rec-btn'),s=document.getElementById('rec-stat');"
+"  b.textContent='記録: '+(recOn?'ON（記録中…）':'OFF');b.className='btn big'+(recOn?' on':'');"
+"  if(s)s.textContent=recOn?'REC':'OFF';}"
+"var recT0=0;"
+"function recLog(d){if(!recOn)return;if(!recT0)recT0=Date.now();"
+"  var L=d.line||[-1,-1,-1,-1];var off='';"
+"  if(L[0]>=0){var H=[L[3],L[2],L[1],L[0]],pos=[-3,-1,1,3],sw=0,sp=0;"
+"    for(var i=0;i<4;i++){var w=Math.max(0,100-H[i]);sw+=w;sp+=w*pos[i];}off=sw>30?(-sp/sw).toFixed(2):'';}"
+"  var r=[Date.now()-recT0,d.motor_l,d.motor_r,d.claw_angle,d.tof_mm,d.vbat_mv,"
+"    L[3],L[2],L[1],L[0],off,(d.cam_fps!=null?d.cam_fps.toFixed(1):''),d.rssi,"
+"    (d.ax!=null?d.ax.toFixed(3):''),(d.ay!=null?d.ay.toFixed(3):''),(d.az!=null?d.az.toFixed(3):''),"
+"    (d.gx!=null?d.gx.toFixed(1):''),(d.gy!=null?d.gy.toFixed(1):''),(d.gz!=null?d.gz.toFixed(1):''),"
+"    d.linefollow,d.pvs];recRows.push(r.join(','));}"
+
+/* テレメトリ 300ms ポーリング
+ * JSON キーは telemetry_to_json() の出力に合わせる:
+ *   motor_l, motor_r, claw_angle, tof_mm, rssi, heap_free, last_tool
+ *   + IMU拡張: ax, ay, az, gx, gy, gz */
+"function set(id,v){var e=document.getElementById(id);if(e)e.textContent=v;}"
+"async function poll(){"
+"  try{"
+"    var r=await fetch('/telemetry');if(!r.ok)return;var d=await r.json();"
+"    set('rssi',d.rssi+'dBm');"
+"    set('heap',Math.round(d.heap_free/1024)+'KB');"
+"    if(d.vbat_mv!=null)updBat(d.vbat_mv);"
+"    set('motor','L:'+d.motor_l+' R:'+d.motor_r);"
+"    set('claw',d.claw_angle+'°');"
+"    set('tof',d.tof_mm>=0?d.tof_mm+'mm':'---');"
+/* ライン4ch: d.line=[ch0,ch1,ch2,ch3]=[H4,H3,H2,H1] → H1-H4(左→右)に並べ替え。
+ * 黒線=低値(10-15)/白=高値(100-110)。darkness=max(0,100-val)を重みに加重重心でライン位置を求め、
+ * 符号反転して「ロボットの横ずれ」にする。
+ * 位置: H1=-3(左) H2=-1 H3=+1 H4=+3(右)。
+ * ロボットが右にずれる=ラインは左センサ側→重心は負→反転して正=「右にずれ」。 */
+"    if(d.line){var L=d.line;"
+"      if(L[0]<0){set('line','---');set('lineoff','横ずれ: ---');}"
+"      else{var H=[L[3],L[2],L[1],L[0]];"
+"        set('line','H1:'+H[0]+' H2:'+H[1]+' H3:'+H[2]+' H4:'+H[3]);"
+"        var pos=[-3,-1,1,3],sw=0,swp=0;"
+"        for(var i=0;i<4;i++){var w=Math.max(0,100-H[i]);sw+=w;swp+=w*pos[i];}"
+"        if(sw>30){var o=-swp/sw;set('lineoff','横ずれ: '+o.toFixed(2)+(o>0.3?' (右にずれ)':o<-0.3?' (左にずれ)':' (中央)'));}"
+"        else set('lineoff','横ずれ: ライン無し');}"
+"    }"
+"    set('tool',d.last_tool||'---');"
+"    if(d.ax!=null){set('ax',d.ax.toFixed(3)+'g');set('ay',d.ay.toFixed(3)+'g');set('az',d.az.toFixed(3)+'g');}"
+"    if(d.gx!=null){set('gx',d.gx.toFixed(1)+'dps');set('gy',d.gy.toFixed(1)+'dps');set('gz',d.gz.toFixed(1)+'dps');}"
+"    if(camOn){set('cam-fps',(d.cam_fps!=null?d.cam_fps.toFixed(1):'0.0')+'fps');"
+/* 監視: ストリーム停止(fps=0が約3秒継続)を検知したら自動再接続 */
+"      if(d.cam_fps>0.2){camZero=0;}else if(++camZero>=10){camZero=0;camStart();}}"
+"    if(d.linefollow!=null)updLF(d.linefollow);"
+"    if(d.lfbl!=null)initLFB(d.lfbl,d.lfbr,d.lfkp);"
+"    if(d.pv!=null)updPV(d.pv,d.pvs);"
+"    if(d.claw_open!=null)initClaw(d.claw_open,d.claw_close);"
+"    recLog(d);"
+"  }catch(e){}"
+"}"
+"setInterval(poll,300);"
+
+/* カメラ ON/OFF — ネイティブ MJPEG <img> ストリーム
+ * ブラウザがデコード・描画をネイティブ実行するため JS オーバーヘッドゼロ。
+ * FPS はサーバ側(cam_stream_get_fps)が計測し /telemetry の cam_fps で表示。 */
+"var camOn=false,camZero=0,camRetryT=null;"
+"function camStart(){var img=document.getElementById('cam-img');"
+"  img.src='http://'+location.hostname+':81/stream?t='+Date.now();"
+"  document.getElementById('cam-off').style.display='none';}"
+/* ストリームの<img>接続が切れた時（走行中の電波変動・カメラ再init等）に自動再接続 */
+"function camErr(){if(!camOn)return;clearTimeout(camRetryT);"
+"  camRetryT=setTimeout(function(){if(camOn)camStart();},800);}"
+"function toggleCam(){"
+"  camOn=!camOn;camZero=0;"
+"  var img=document.getElementById('cam-img');"
+"  var btn=document.getElementById('cam-btn');"
+"  var off=document.getElementById('cam-off');"
+"  if(camOn){"
+"    camStart();"
+"    btn.textContent='Camera OFF';btn.className='btn';"
+"    if(recOn&&!mediaRec)setTimeout(startVideo,1000);"  /* 記録中にカメラONしたら録画も開始 */
+"  }else{"
+"    clearTimeout(camRetryT);img.src='';off.style.display='';"
+"    btn.textContent='Camera ON';btn.className='btn on';"
+"    set('cam-fps','---');"
+"    if(mediaRec)stopVideo();"  /* 記録中にカメラOFFしたらその区間の録画を保存 */
+"  }"
+"}"
+/* カメラ画質コントロール（WebSocket経由でランタイム変更） */
+"function setSize(sz){"
+"  sendWs({cmd:'cam',size:sz});"
+"  var bs=document.querySelectorAll('.szb');"
+"  for(var i=0;i<bs.length;i++)bs[i].classList.toggle('active',bs[i].dataset.sz===sz);"
+"}"
+"function qLabel(v){v=+v;return v+(v<=14?' (高画質)':v<=26?' (中)':' (軽量)');}"
+"var qTimer=null;"
+"function setQ(v){"
+"  set('q-val',qLabel(v));"
+"  clearTimeout(qTimer);"
+"  qTimer=setTimeout(function(){sendWs({cmd:'cam',quality:+v});},150);"
+"}"
+/* 起動時デフォルト(VGA)をハイライト */
+"window.addEventListener('load',function(){setTimeout(function(){"
+"  var b=document.querySelector(\".szb[data-sz='vga']\");if(b)b.classList.add('active');"
+"},100);});"
+"</script>"
+"</body></html>";
+
+/* ------------------------------------------------------------------ */
+/* HTTP ハンドラ                                                         */
+/* ------------------------------------------------------------------ */
+
+static esp_err_t root_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/html");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_send(req, DASHBOARD_HTML, HTTPD_RESP_USE_STRLEN);
+}
+
+/* GET /telemetry — telemetry_to_json() の JSON に IMU を追加して返す */
+static esp_err_t telemetry_handler(httpd_req_t *req)
+{
+    /* ベースJSON: telemetry_to_json() は "{ ... }" を返す */
+    char base[512];
+    int base_len = telemetry_to_json(base, sizeof(base));
+
+    /* IMU 読み取り */
+    float ax=0,ay=0,az=0,gx=0,gy=0,gz=0;
+    bool imu_ok = false;
+    if (imu_mpu6886_is_ready()) {
+        imu_data_t imu;
+        if (imu_mpu6886_read(&imu) == ESP_OK) {
+            ax=imu.ax; ay=imu.ay; az=imu.az;
+            gx=imu.gx; gy=imu.gy; gz=imu.gz;
+            imu_ok = true;
+        }
+    }
+
+    /* ベースJSONの末尾 "}" を削って IMU フィールドを追加 */
+    if (base_len > 1 && base[base_len-1] == '}') {
+        base[base_len-1] = '\0'; /* "}" を削除 */
+    }
+
+    float cam_fps = cam_stream_get_fps();
+
+    int lf = tool_robot_get_linefollow() ? 1 : 0;
+    int lfbl, lfbr; tool_robot_get_linefollow_base(&lfbl, &lfbr);
+    int lfkp = tool_robot_get_linefollow_gain();
+    int pv  = course_preview_get_enabled() ? 1 : 0;
+    int pvs = course_preview_get_scale();
+    int cao, cac; tool_robot_get_claw_angles(&cao, &cac);
+
+    char buf[840];
+    int len;
+    if (imu_ok) {
+        len = snprintf(buf, sizeof(buf),
+            "%s,\"ax\":%.4f,\"ay\":%.4f,\"az\":%.4f"
+            ",\"gx\":%.2f,\"gy\":%.2f,\"gz\":%.2f,\"cam_fps\":%.1f"
+            ",\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
+            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d}",
+            base, ax, ay, az, gx, gy, gz, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac);
+    } else {
+        len = snprintf(buf, sizeof(buf),
+            "%s,\"cam_fps\":%.1f,\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
+            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d}",
+            base, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac);
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_send(req, buf, len);
+}
+
+/* WebSocket — RC コマンド受信 */
+static esp_err_t ws_handler(httpd_req_t *req)
+{
+    if (req->method == HTTP_GET) return ESP_OK; /* handshake */
+
+    httpd_ws_frame_t pkt = { .type = HTTPD_WS_TYPE_TEXT };
+    uint8_t buf[128] = {0};
+    pkt.payload = buf;
+    esp_err_t ret = httpd_ws_recv_frame(req, &pkt, sizeof(buf)-1);
+    if (ret != ESP_OK || pkt.len == 0) return ret;
+    buf[pkt.len] = '\0';
+
+    cJSON *root = cJSON_Parse((char *)buf);
+    if (!root) return ESP_OK;
+
+    cJSON *cmd_j = cJSON_GetObjectItem(root, "cmd");
+    if (cmd_j && cJSON_IsString(cmd_j)) {
+        const char *cmd = cmd_j->valuestring;
+
+        if (strcmp(cmd, "drive") == 0) {
+            cJSON *spd_j = cJSON_GetObjectItem(root, "speed");
+            cJSON *dir_j = cJSON_GetObjectItem(root, "dir");
+            int spd = (spd_j && cJSON_IsNumber(spd_j)) ? (int)spd_j->valuedouble : 60;
+            const char *dir = (dir_j && cJSON_IsString(dir_j)) ? dir_j->valuestring : "fwd";
+            int8_t L=0, R=0;
+            if      (strcmp(dir,"fwd")  == 0) { L= spd; R= spd; }
+            else if (strcmp(dir,"back") == 0) { L=-spd; R=-spd; }
+            else if (strcmp(dir,"left") == 0) { L=-spd; R= spd; }
+            else if (strcmp(dir,"right")== 0) { L= spd; R=-spd; }
+            tool_robot_motor_raw(L, R);
+
+        } else if (strcmp(cmd, "stop") == 0) {
+            tool_robot_motor_raw(0, 0);
+
+        } else if (strcmp(cmd, "claw") == 0) {
+            cJSON *act = cJSON_GetObjectItem(root, "action");
+            if (act && cJSON_IsString(act)) {
+                char out[64];
+                if (strcmp(act->valuestring, "open") == 0) {
+                    tool_claw_open_execute("{}", out, sizeof(out));
+                } else if (strcmp(act->valuestring, "close") == 0) {
+                    tool_claw_close_execute("{}", out, sizeof(out));
+                }
+            }
+
+        } else if (strcmp(cmd, "servo_park") == 0) {
+            tool_robot_motor_raw(0, 0);
+            tool_robot_servo_emergency_park();
+
+        } else if (strcmp(cmd, "cam") == 0) {
+            /* カメラのランタイム調整: {"cmd":"cam","quality":N} / {"cmd":"cam","size":"vga"} */
+            cJSON *q = cJSON_GetObjectItem(root, "quality");
+            if (q && cJSON_IsNumber(q)) camera_driver_set_quality((int)q->valuedouble);
+            cJSON *sz = cJSON_GetObjectItem(root, "size");
+            if (sz && cJSON_IsString(sz)) camera_driver_set_framesize_name(sz->valuestring);
+
+        } else if (strcmp(cmd, "linefollow") == 0) {
+            /* ライントレース走行 ON/OFF: {"cmd":"linefollow","on":true/false} */
+            cJSON *on = cJSON_GetObjectItem(root, "on");
+            tool_robot_set_linefollow(on && cJSON_IsTrue(on));
+
+        } else if (strcmp(cmd, "preview") == 0) {
+            /* カメラ先読み速度調整 ON/OFF: {"cmd":"preview","on":true/false} */
+            cJSON *on = cJSON_GetObjectItem(root, "on");
+            course_preview_set_enabled(on && cJSON_IsTrue(on));
+
+        } else if (strcmp(cmd, "clawcfg") == 0) {
+            /* クローOpen/Close角度設定: {"cmd":"clawcfg","open":N,"close":N} */
+            int co, cc; tool_robot_get_claw_angles(&co, &cc);
+            cJSON *jo = cJSON_GetObjectItem(root, "open");
+            cJSON *jc = cJSON_GetObjectItem(root, "close");
+            if (jo && cJSON_IsNumber(jo)) co = (int)jo->valuedouble;
+            if (jc && cJSON_IsNumber(jc)) cc = (int)jc->valuedouble;
+            tool_robot_set_claw_angles(co, cc);
+
+        } else if (strcmp(cmd, "lfbase") == 0) {
+            /* ベースPWM左右独立＋操舵ゲイン調整: {"cmd":"lfbase","l":N,"r":N,"kp":N} */
+            int cl, cr; tool_robot_get_linefollow_base(&cl, &cr);
+            cJSON *jl = cJSON_GetObjectItem(root, "l");
+            cJSON *jr = cJSON_GetObjectItem(root, "r");
+            if (jl && cJSON_IsNumber(jl)) cl = (int)jl->valuedouble;
+            if (jr && cJSON_IsNumber(jr)) cr = (int)jr->valuedouble;
+            tool_robot_set_linefollow_base(cl, cr);
+            cJSON *jk = cJSON_GetObjectItem(root, "kp");
+            if (jk && cJSON_IsNumber(jk)) tool_robot_set_linefollow_gain((int)jk->valuedouble);
+        }
+    }
+
+    cJSON_Delete(root);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* サーバ起動                                                            */
+/* ------------------------------------------------------------------ */
+esp_err_t dashboard_server_start(void)
+{
+    httpd_config_t config = HTTPD_DEFAULT_CONFIG();
+    config.server_port      = 80;
+    config.max_open_sockets = 7;
+    config.stack_size       = 8192;
+
+    esp_err_t err = httpd_start(&s_server, &config);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "httpd_start failed: 0x%x", err);
+        return err;
+    }
+
+    httpd_uri_t root = { .uri="/",          .method=HTTP_GET, .handler=root_handler };
+    httpd_uri_t tel  = { .uri="/telemetry", .method=HTTP_GET, .handler=telemetry_handler };
+    httpd_uri_t ws   = { .uri="/ws",        .method=HTTP_GET, .handler=ws_handler,
+                         .is_websocket=true };
+    httpd_register_uri_handler(s_server, &root);
+    httpd_register_uri_handler(s_server, &tel);
+    httpd_register_uri_handler(s_server, &ws);
+
+    ESP_LOGI(TAG, "Dashboard server started on port 80");
+    return ESP_OK;
+}
+
+void dashboard_server_stop(void)
+{
+    if (s_server) { httpd_stop(s_server); s_server = NULL; }
+}

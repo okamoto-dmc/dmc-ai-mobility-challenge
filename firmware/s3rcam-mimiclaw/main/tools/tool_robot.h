@@ -1,0 +1,59 @@
+#pragma once
+#include "esp_err.h"
+#include <stdbool.h>
+#include "driver/i2c_master.h"
+
+esp_err_t tool_robot_init(void);
+esp_err_t tool_motor_drive_execute(const char *input_json, char *output, size_t output_size);
+esp_err_t tool_motor_stop_execute(const char *input_json, char *output, size_t output_size);
+esp_err_t tool_claw_open_execute(const char *input_json, char *output, size_t output_size);
+esp_err_t tool_claw_close_execute(const char *input_json, char *output, size_t output_size);
+esp_err_t tool_claw_set_angle_execute(const char *input_json, char *output, size_t output_size);
+
+/* キャリブレーション用：CLIからサーボ(CH1-4)をATOM Lite Bridge経由で直接操作
+ * reg=0x00+(ch-1) (Atomic Motion Baseのサーボ角レジスタ番号に対応, ch=1-4)
+ * val=0 → SERVO_DETACH(ch) / val!=0 → SET_SERVO(ch, val) */
+void tool_robot_write_reg(uint8_t reg, uint8_t val);
+void tool_robot_set_trim(int left, int right);
+void tool_robot_motor_raw(int left, int right);
+
+/* 緊急: サーボをニュートラル(90°)に移動してハードストップへの圧力を除去する */
+void tool_robot_servo_emergency_park(void);
+
+/* ライントレース走行 ON/OFF。ON時は専用タスクが4chラインセンサで自律走行。
+ * コースアウト2秒で自動的に OFF になる。 */
+void tool_robot_set_linefollow(bool on);
+bool tool_robot_get_linefollow(void);
+
+/* ライントレースの前進ベースPWMを左右独立で設定/取得 (0..100)。左右差の吸収用。 */
+void tool_robot_set_linefollow_base(int left, int right);
+void tool_robot_get_linefollow_base(int *left, int *right);
+
+/* ライントレースの操舵Pゲイン設定/取得 (1..40)。大きいほどキビキビ曲がる。 */
+void tool_robot_set_linefollow_gain(int kp);
+int  tool_robot_get_linefollow_gain(void);
+
+/* クローのOpen/Close角度を実行時に設定/取得 (20..160)。 */
+void tool_robot_set_claw_angles(int open_a, int close_a);
+void tool_robot_get_claw_angles(int *open_a, int *close_a);
+
+/* カメラ先読み用: LF走行速度スケール(%) を VoiceS3R へ送る (40-150)。
+ * VoiceS3R側は800ms更新が無ければ自動で100%に戻る（フェイルセーフ）。 */
+esp_err_t bridge_lf_speed(uint8_t scale_percent);
+
+/* VoiceS3R の Port B に接続された VL53L0X を UART CMD_GET_TOF (0xFE) 経由で読む。
+ * tool_robot_init() の後に呼ぶこと。 */
+esp_err_t bridge_get_tof(uint16_t *mm);
+
+/* VoiceS3R 経由でラインセンサ(0x49)の生4バイト(4ch)を読む。buf4に4バイト書く。無応答時は各 0xFF。 */
+esp_err_t bridge_get_line(uint8_t *buf4);
+
+/* VoiceS3R 経由で INA226(0x40) のバッテリー電圧(mV)を読む。
+ * INA226非搭載(Motion Base v1.0)時は ESP_ERR_NOT_FOUND。 */
+esp_err_t bridge_get_vbat(uint16_t *mv);
+
+/* Atomic Motion Base は ATOM Lite Bridge (UART, Port A: TX=G1/RX=G2) に
+ * 移行済み。Port A は UART として使用されるため、I2C_NUM_0 (GPIO38/39) バスは
+ * この構成では作成されない（常に NULL を返す。ATOM Lite Bridge とは無関係）。
+ * BMI270 IMU は soft-I2C (SDA=GPIO45/SCL=GPIO0) を使用するため影響なし。 */
+i2c_master_bus_handle_t tool_robot_get_i2c_bus(void);

@@ -1,0 +1,19 @@
+# ★秘密情報（絶対にコミットしない）
+**/mimi_secrets.h
+.env
+
+# ESP-IDF ビルド生成物
+**/build/
+**/managed_components/
+**/sdkconfig
+**/sdkconfig.old
+**/dependencies.lock
+
+# Arduino ビルド
+/tmp/vb/
+
+# OS / Editor
+.DS_Store
+*.swp
+.vscode/
+.idea/

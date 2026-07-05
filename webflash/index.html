@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DMC AI-Mobility Challenge #1 — ブラウザ書き込み</title>
+<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<style>
+  body{font-family:-apple-system,'Segoe UI',Roboto,sans-serif;background:#0d1117;color:#e6edf3;
+       max-width:760px;margin:0 auto;padding:24px;line-height:1.7}
+  h1{color:#fff;font-size:1.5em}
+  h2{color:#3fb0ff;border-bottom:1px solid #30363d;padding-bottom:6px;margin-top:32px}
+  .card{background:#161b22;border:1px solid #30363d;border-radius:12px;padding:20px;margin:16px 0}
+  .step{color:#8b949e;font-size:.95em}
+  code{background:#20262d;padding:2px 6px;border-radius:4px;font-size:.9em}
+  esp-web-install-button{--esp-tools-button-color:#04121f;--esp-tools-button-background-color:#3fb950}
+  .warn{background:#2a1f14;border:1px solid #e3b341;border-radius:8px;padding:12px;color:#e3b341;font-size:.9em}
+  a{color:#58a6ff}
+</style>
+</head>
+<body>
+<h1>🤖 DMC AI-Mobility Challenge #1<br>ブラウザから書き込み</h1>
+<p class="step">ツールチェイン不要。<b>Google Chrome / Microsoft Edge</b>（デスクトップ）で開き、
+USBでボードを繋いでボタンを押すだけで書き込めます。</p>
+
+<div class="warn">
+⚠️ 2枚のボードは <b>それぞれ別のファーム</b>です。取り違えないでください。<br>
+・<b>カメラ付き基板 = S3R-CAM</b> → 下の「S3R-CAM」ボタン<br>
+・<b>Motion Base上の基板 = VoiceS3R</b> → 下の「VoiceS3R」ボタン
+</div>
+
+<div class="card">
+<h2>① S3R-CAM（カメラ付き基板）</h2>
+<p class="step">メイン制御・カメラ・WiFi・ダッシュボード。<b>カメラのレンズが付いている方</b>を接続して押してください。</p>
+<esp-web-install-button manifest="manifest-s3rcam.json">
+  <button slot="activate">S3R-CAM を書き込む</button>
+  <span slot="unsupported">このブラウザは非対応です。Chrome/Edge を使ってください。</span>
+</esp-web-install-button>
+</div>
+
+<div class="card">
+<h2>② VoiceS3R（Motion Base上の基板）</h2>
+<p class="step">モーター/センサ制御・ライントレースエンジン。<b>スピーカー付きでMotion Baseに載る方</b>を接続して押してください。</p>
+<esp-web-install-button manifest="manifest-voices3r.json">
+  <button slot="activate">VoiceS3R を書き込む</button>
+  <span slot="unsupported">このブラウザは非対応です。Chrome/Edge を使ってください。</span>
+</esp-web-install-button>
+</div>
+
+<h2>書き込み後にやること</h2>
+<ol class="step">
+  <li>S3R-CAMが起動すると <b>WiFi設定用のアクセスポイント「MimiClaw-Setup」</b>が立ちます
+     （このバイナリはWiFi未設定で配布されているため）。</li>
+  <li>スマホ/PCを「MimiClaw-Setup」に接続 → 表示される画面で<b>自分のWiFi(2.4GHz)を設定</b>。</li>
+  <li>接続後、ロボットのIPアドレスにブラウザでアクセスするとダッシュボードが開きます。</li>
+  <li>2枚を Grove ケーブルで接続し組み立てれば、ライントレース・カメラ・RC・クローが動きます。</li>
+</ol>
+<div class="warn">
+※このブラウザ書き込み版は <b>WiFiとAIエージェント用APIキーが未設定</b>です。
+ライントレース・カメラ・ダッシュボード等の基本機能はそのまま使えます。
+AIエージェント機能まで使うには、ソースから <code>mimi_secrets.h</code> に自分のClaude APIキーを入れて再ビルドしてください
+（<a href="../README.md">README</a> 参照）。
+</div>
+
+<p class="step">ソースからのビルド・カスタマイズは <a href="../README.md">README</a> と
+<a href="../docs/">docs/</a> を参照。</p>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "DMC AI-Mobility Challenge #1 — VoiceS3R Bridge",
+  "version": "1.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        { "path": "voices3r/voices3r-merged.bin", "offset": 0 }
+      ]
+    }
+  ]
+}

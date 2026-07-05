@@ -1,0 +1,16 @@
+{
+  "name": "DMC AI-Mobility Challenge #1 — S3R-CAM (mimiclaw)",
+  "version": "1.0",
+  "new_install_prompt_erase": true,
+  "builds": [
+    {
+      "chipFamily": "ESP32-S3",
+      "parts": [
+        { "path": "s3rcam/bootloader.bin",       "offset": 0 },
+        { "path": "s3rcam/partition-table.bin",  "offset": 32768 },
+        { "path": "s3rcam/mimiclaw.bin",         "offset": 65536 },
+        { "path": "s3rcam/spiffs.bin",           "offset": 2097152 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+# MimiClaw - Common Default Configuration
+# Target-specific settings are in sdkconfig.defaults.esp32s3
+
+# Network hostname
+CONFIG_LWIP_LOCAL_HOSTNAME="mimiclaw"
+
+# SPIFFS: increase max filename length (default 32 is too short for session files)
+CONFIG_SPIFFS_OBJ_NAME_LEN=64
+
+# Increase lwIP socket limit (default=10 is not enough for 3 HTTP servers + Telegram)
+# ws_server(5) + dashboard(5) + cam_stream(3) + Telegram(2) = 15 sockets needed
+CONFIG_LWIP_MAX_SOCKETS=20
