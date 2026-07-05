@@ -54,6 +54,24 @@ VoiceS3R 内部I2C (Wire, G38/G39) を時分割で共有:
 
 ## 2. 開発環境のセットアップ
 
+### 2.0 OS別の要点（Windows/Mac/Linux）
+
+本ガイドのコマンド例は **macOS/Linux（bash）** 表記です。Windowsは以下に読み替えてください。
+Claudeは参加者のOSを確認し、適切な方に翻訳して案内すること。
+
+| 項目 | macOS / Linux | Windows |
+|---|---|---|
+| ポート名 | `/dev/cu.usbmodem…` / `/dev/ttyACM0` | `COM3` 等（デバイスマネージャーで確認） |
+| ESP-IDF有効化 | `source ~/esp/esp-idf/export.sh` | 「ESP-IDF PowerShell/CMD」を使う or `export.bat` |
+| ESP-IDF導入 | `install.sh esp32s3` | **公式Windowsインストーラ** |
+| Arduino CLIパス | `/Applications/Arduino IDE.app/…/arduino-cli` | `%LOCALAPPDATA%\Programs\arduino-ide\…\arduino-cli.exe`（GUIのIDEでも可） |
+| python | `python3` | `python` |
+| ボード識別スクリプト | `scripts/flash.sh` | `scripts/flash.ps1`（PowerShell） |
+
+> 🪟 **Windowsで最速なのは「ブラウザ書き込み」**（`webflash/` ＝ Chrome/Edgeでツールチェイン不要・
+> ドライバ不要）。開発環境を作らずロボットを動かせます。ソースからのビルド（本章）は
+> カスタマイズ・AI機能を使う場合のみでOK。
+
 ### 2.1 ESP-IDF v5.5（S3R-CAM 用）
 ```bash
 mkdir -p ~/esp && cd ~/esp
