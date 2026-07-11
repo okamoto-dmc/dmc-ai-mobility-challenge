@@ -331,6 +331,19 @@ static void agent_loop_task(void *arg)
                 break;
             }
 
+            if (!resp.tool_use && iteration == 0) {
+                /* モデルがツールを呼ばずに完了を主張することがある(ハルシネーション、
+                 * 2026-07実機テストで確認済み)。初回応答に限り1回だけ再試行し、
+                 * 取りこぼしを減らす。2回目以降のiterationでは行わない(ループ長期化防止)。 */
+                ESP_LOGW(TAG, "First LLM response had 0 tool calls — retrying once");
+                llm_response_free(&resp);
+                err = llm_chat_tools(system_prompt, messages, tools_json, &resp);
+                if (err != ESP_OK) {
+                    ESP_LOGE(TAG, "LLM retry call failed: %s", esp_err_to_name(err));
+                    break;
+                }
+            }
+
             if (!resp.tool_use) {
                 /* Normal completion — save final text and break */
                 if (resp.text && resp.text_len > 0) {

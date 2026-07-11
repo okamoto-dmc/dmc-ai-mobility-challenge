@@ -5,6 +5,8 @@
 #include "cam_stream_server.h"
 #include "camera/camera_driver.h"
 #include "vision/course_preview.h"
+#include "bus/message_bus.h"
+#include "mimi_config.h"
 
 #include <string.h>
 #include <stdio.h>
@@ -537,10 +539,86 @@ static esp_err_t ws_handler(httpd_req_t *req)
             tool_robot_set_linefollow_base(cl, cr);
             cJSON *jk = cJSON_GetObjectItem(root, "kp");
             if (jk && cJSON_IsNumber(jk)) tool_robot_set_linefollow_gain((int)jk->valuedouble);
+
+        } else if (strcmp(cmd, "speak") == 0) {
+            /* B-2計測用: 定型WAV発話をUSB非接続時でもWiFi経由で呼べるようにする。
+             * {"cmd":"speak","phrase":0} — 0=こんにちは 1=ガード停止発話 */
+            cJSON *ph = cJSON_GetObjectItem(root, "phrase");
+            uint8_t phrase_id = (ph && cJSON_IsNumber(ph)) ? (uint8_t)ph->valuedouble : 0;
+            bridge_speak(phrase_id);
         }
     }
 
     cJSON_Delete(root);
+    return ESP_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* B-5: テキスト指令注入エンドポイント（半自動ハーネス用）                        */
+/* POST /command {"token":"...","text":"前に1秒進んで"} をmessage_busの      */
+/* inboundに注入し、通常のTelegram/エージェントループと同じ経路でツール実行     */
+/* させる。LAN上の第三者が任意コマンドを注入できないよう、build-time secret    */
+/* (MIMI_SECRET_HARNESS_TOKEN) との完全一致を要求する。トークン未設定(空文字)  */
+/* の場合はエンドポイント自体を無効化する。                                   */
+/* 応答本文は待たず、呼び出し側は /telemetry 等をポーリングして完走/失敗を     */
+/* 判定する想定（agent_loop.cの返信はharnessチャンネル宛のため未知チャンネル   */
+/* としてmimi.c側で読み捨てられる）。                                        */
+/* ------------------------------------------------------------------ */
+static esp_err_t command_handler(httpd_req_t *req)
+{
+    if (MIMI_SECRET_HARNESS_TOKEN[0] == '\0') {
+        httpd_resp_set_status(req, "503 Service Unavailable");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"harness endpoint disabled (no token configured)\"}");
+        return ESP_OK;
+    }
+
+    /* 自然文の長い指示（日本語UTF-8はマルチバイト）を受け付けられるよう余裕を持たせる。
+     * 旧512byte固定では長文ミッション指示が切り詰められ、不正JSONとして
+     * cJSON_Parse失敗→誤って"invalid token"を返す不具合があったため拡張(2026-07実機確認)。 */
+    char buf[2048];
+    int total = 0;
+    while (total < (int)sizeof(buf) - 1 && total < req->content_len) {
+        int received = httpd_req_recv(req, buf + total, sizeof(buf) - 1 - total);
+        if (received <= 0) {
+            if (received == HTTPD_SOCK_ERR_TIMEOUT) continue;
+            return ESP_FAIL;
+        }
+        total += received;
+    }
+    buf[total] = '\0';
+
+    cJSON *root = cJSON_Parse(buf);
+    cJSON *token_j = root ? cJSON_GetObjectItem(root, "token") : NULL;
+    cJSON *text_j  = root ? cJSON_GetObjectItem(root, "text")  : NULL;
+
+    if (!root || !cJSON_IsString(token_j) ||
+        strcmp(token_j->valuestring, MIMI_SECRET_HARNESS_TOKEN) != 0) {
+        if (root) cJSON_Delete(root);
+        httpd_resp_set_status(req, "401 Unauthorized");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"invalid token\"}");
+        return ESP_OK;
+    }
+    if (!cJSON_IsString(text_j) || text_j->valuestring[0] == '\0') {
+        cJSON_Delete(root);
+        httpd_resp_set_status(req, "400 Bad Request");
+        httpd_resp_sendstr(req, "{\"ok\":false,\"error\":\"missing 'text'\"}");
+        return ESP_OK;
+    }
+
+    mimi_msg_t msg = {0};
+    snprintf(msg.channel, sizeof(msg.channel), "harness");
+    snprintf(msg.chat_id, sizeof(msg.chat_id), "harness");
+    msg.content = strdup(text_j->valuestring);
+    cJSON_Delete(root);
+
+    esp_err_t err = ESP_FAIL;
+    if (msg.content) {
+        err = message_bus_push_inbound(&msg);
+        if (err != ESP_OK) free(msg.content);
+    }
+
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_sendstr(req, err == ESP_OK ? "{\"ok\":true}" : "{\"ok\":false}");
     return ESP_OK;
 }
 
@@ -564,9 +642,11 @@ esp_err_t dashboard_server_start(void)
     httpd_uri_t tel  = { .uri="/telemetry", .method=HTTP_GET, .handler=telemetry_handler };
     httpd_uri_t ws   = { .uri="/ws",        .method=HTTP_GET, .handler=ws_handler,
                          .is_websocket=true };
+    httpd_uri_t cmd  = { .uri="/command",   .method=HTTP_POST, .handler=command_handler };
     httpd_register_uri_handler(s_server, &root);
     httpd_register_uri_handler(s_server, &tel);
     httpd_register_uri_handler(s_server, &ws);
+    httpd_register_uri_handler(s_server, &cmd);
 
     ESP_LOGI(TAG, "Dashboard server started on port 80");
     return ESP_OK;

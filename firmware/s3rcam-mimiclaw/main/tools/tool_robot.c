@@ -728,6 +728,62 @@ esp_err_t tool_claw_set_angle_execute(const char *input_json, char *output, size
     return ESP_OK;
 }
 
+/* B-3: claw_open/claw_close/claw_set_angle を1ツールに統合。
+ * {"action":"open"|"close"|"set_angle", "angle":N(set_angleのみ)} */
+esp_err_t tool_claw_execute(const char *input_json, char *output, size_t output_size)
+{
+    cJSON *root = cJSON_Parse(input_json ? input_json : "{}");
+    if (!root) {
+        snprintf(output, output_size, "Error: invalid JSON");
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *action_obj = cJSON_GetObjectItem(root, "action");
+    const char *action = cJSON_IsString(action_obj) ? action_obj->valuestring : "";
+
+    esp_err_t ret;
+    if (strcmp(action, "open") == 0) {
+        ret = tool_claw_open_execute("{}", output, output_size);
+    } else if (strcmp(action, "close") == 0) {
+        ret = tool_claw_close_execute("{}", output, output_size);
+    } else if (strcmp(action, "set_angle") == 0) {
+        char sub_json[64];
+        cJSON *angle_obj = cJSON_GetObjectItem(root, "angle");
+        int angle = cJSON_IsNumber(angle_obj) ? (int)angle_obj->valuedouble : 90;
+        snprintf(sub_json, sizeof(sub_json), "{\"angle\":%d}", angle);
+        ret = tool_claw_set_angle_execute(sub_json, output, output_size);
+    } else {
+        snprintf(output, output_size,
+                 "Error: action must be 'open', 'close', or 'set_angle' (got '%s')", action);
+        ret = ESP_ERR_INVALID_ARG;
+    }
+    cJSON_Delete(root);
+    return ret;
+}
+
+/* B-3: motor_drive/motor_stop を1ツールに統合。
+ * {"action":"drive","speed":N,"steer":N,"duration_ms":N} または {"action":"stop"} */
+esp_err_t tool_motor_execute(const char *input_json, char *output, size_t output_size)
+{
+    cJSON *root = cJSON_Parse(input_json ? input_json : "{}");
+    if (!root) {
+        snprintf(output, output_size, "Error: invalid JSON");
+        return ESP_ERR_INVALID_ARG;
+    }
+    cJSON *action_obj = cJSON_GetObjectItem(root, "action");
+    const char *action = cJSON_IsString(action_obj) ? action_obj->valuestring : "drive";
+    esp_err_t ret;
+    if (strcmp(action, "stop") == 0) {
+        ret = tool_motor_stop_execute("{}", output, output_size);
+    } else if (strcmp(action, "drive") == 0) {
+        ret = tool_motor_drive_execute(input_json, output, output_size);
+    } else {
+        snprintf(output, output_size, "Error: action must be 'drive' or 'stop' (got '%s')", action);
+        ret = ESP_ERR_INVALID_ARG;
+    }
+    cJSON_Delete(root);
+    return ret;
+}
+
 void tool_robot_write_reg(uint8_t reg, uint8_t val)
 {
     // CLI servo_set/servo_off との互換用: reg=0x00+(ch-1) → ch=1-4 にマップし、
@@ -791,6 +847,16 @@ esp_err_t bridge_lf_speed(uint8_t scale_percent)
 {
     uint8_t data[1] = { scale_percent };
     return bridge_send_cmd(BRIDGE_CMD_LF_SPEED, data, sizeof(data));
+}
+
+/* B-2: 定型WAVフレーズを発話させる（AquesTalk頒布ライセンス未取得のため固定フレーズ方式）。
+ * phrase_id: 0=こんにちは(テスト用) 1=ガード停止発話（通常はVoiceS3R側が自動再生するため
+ * エージェントから明示的に呼ぶのは主に0のテスト用途） */
+#define BRIDGE_CMD_SPEAK  0xF6
+esp_err_t bridge_speak(uint8_t phrase_id)
+{
+    uint8_t data[1] = { phrase_id };
+    return bridge_send_cmd(BRIDGE_CMD_SPEAK, data, sizeof(data));
 }
 
 /* VoiceS3R の LF 状態を取得: 応答 body=[01,ACK,F9,on,state,pos_x10] (LEN=6) */

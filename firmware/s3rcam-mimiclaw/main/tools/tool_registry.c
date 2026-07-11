@@ -7,6 +7,8 @@
 #include "tools/tool_gpio.h"
 #include "tools/tool_robot.h"
 #include "tools/tool_camera.h"
+#include "tools/tool_speak.h"
+#include "tools/tool_sensors.h"
 
 #include <string.h>
 #include "esp_log.h"
@@ -222,68 +224,43 @@ esp_err_t tool_registry_init(void)
 /* Register Robot tools */
     tool_robot_init();
 
-    mimi_tool_t md = {
-        .name = "motor_drive",
+    /* B-3統合: motor_drive+motor_stop → motor、claw_open+claw_close+claw_set_angle → claw。
+     * 旧5ツールを2ツールに統合し、read_sensors新設分の空きを確保する（スロット収支表参照）。 */
+    mimi_tool_t mt = {
+        .name = "motor",
         .description =
-            "Drive the robot's WHEELS only. "
-            "speed: forward/backward (-100 to 100). "
-            "steer: turn direction (-100=full left, 100=full right). "
-            "duration_ms: optional, run for this many milliseconds then auto-stop. "
-            "If duration_ms is omitted, motors run until motor_stop is called. "
-            "NEVER use this for claw/gripper control.",
+            "Drive or stop the robot's WHEELS only. NEVER use this for claw/gripper control. "
+            "action='drive': speed(-100..100, required), steer(-100..100, default 0), "
+            "duration_ms(optional, auto-stop after this many ms; if omitted, runs until action='stop'). "
+            "action='stop': stop both motors immediately.",
         .input_schema_json =
             "{\"type\":\"object\","
             "\"properties\":{"
-            "\"speed\":{\"type\":\"integer\",\"description\":\"Forward speed -100 to 100\"},"
-            "\"steer\":{\"type\":\"integer\",\"description\":\"Steering -100 to 100\"},"
-            "\"duration_ms\":{\"type\":\"integer\",\"description\":\"Run duration in milliseconds, then auto-stop\"}},"
-            "\"required\":[\"speed\"]}",
-        .execute = tool_motor_drive_execute,
+            "\"action\":{\"type\":\"string\",\"enum\":[\"drive\",\"stop\"],\"description\":\"drive or stop\"},"
+            "\"speed\":{\"type\":\"integer\",\"description\":\"Forward speed -100 to 100 (action=drive)\"},"
+            "\"steer\":{\"type\":\"integer\",\"description\":\"Steering -100 to 100 (action=drive)\"},"
+            "\"duration_ms\":{\"type\":\"integer\",\"description\":\"Run duration in milliseconds, then auto-stop (action=drive)\"}},"
+            "\"required\":[\"action\"]}",
+        .execute = tool_motor_execute,
     };
+    register_tool(&mt);
 
-    register_tool(&md);
-
-    mimi_tool_t ms = {
-        .name = "motor_stop",
-        .description = "Stop both motors immediately.",
-        .input_schema_json =
-            "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
-        .execute = tool_motor_stop_execute,
-    };
-    register_tool(&ms);
-
-    mimi_tool_t co = {
-        .name = "claw_open",
-        .description = "Open the robot claw/gripper.",
-        .input_schema_json =
-            "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
-        .execute = tool_claw_open_execute,
-    };
-    register_tool(&co);
-
-    mimi_tool_t cc = {
-        .name = "claw_close",
-        .description = "Close the robot claw/gripper to grab an object.",
-        .input_schema_json =
-            "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
-        .execute = tool_claw_close_execute,
-    };
-    register_tool(&cc);
-
-    mimi_tool_t csa = {
-        .name = "claw_set_angle",
+    mimi_tool_t clw = {
+        .name = "claw",
         .description =
-            "Set the claw servo to an arbitrary angle between fully open (30) and fully closed (150). "
-            "Use this for intermediate positions, e.g. angle=120 for a half-grip (janken choki pose). "
-            "The angle is clamped to the safe mechanical range [30, 150].",
+            "Open, close, or set the robot claw/gripper to an arbitrary angle. "
+            "action='open': fully open (30 deg). action='close': fully close to grab an object (150 deg). "
+            "action='set_angle': set an intermediate angle via the 'angle' field (30=open .. 150=close, "
+            "e.g. 120 for a half-grip / janken choki pose).",
         .input_schema_json =
             "{\"type\":\"object\","
-            "\"properties\":{\"angle\":{\"type\":\"integer\","
-            "\"description\":\"Target angle in degrees, 30 (open) to 150 (closed)\"}},"
-            "\"required\":[\"angle\"]}",
-        .execute = tool_claw_set_angle_execute,
+            "\"properties\":{"
+            "\"action\":{\"type\":\"string\",\"enum\":[\"open\",\"close\",\"set_angle\"],\"description\":\"open, close, or set_angle\"},"
+            "\"angle\":{\"type\":\"integer\",\"description\":\"Target angle 30-150 deg (action=set_angle only)\"}},"
+            "\"required\":[\"action\"]}",
+        .execute = tool_claw_execute,
     };
-    register_tool(&csa);
+    register_tool(&clw);
 
     /* Register scan_area — captures one frame from the on-board GC0308 camera
      * and returns it as an image (handled by agent_loop via sigil). */
@@ -300,6 +277,40 @@ esp_err_t tool_registry_init(void)
         .execute = tool_scan_area_execute,
     };
     register_tool(&sa);
+
+    /* Register read_sensors — B-3統合: ToF+ライン+バッテリー電圧+IMUを1回で取得。
+     * 個別にscan_area以外のセンサーツールを増やすより、エージェントの誤選択を減らせる。 */
+    mimi_tool_t rs = {
+        .name = "read_sensors",
+        .description =
+            "Read all onboard sensors in one call: front distance (tof_mm, VL53L0X, "
+            "smaller=closer, null if sensor unavailable), 4-channel line sensor array "
+            "(line, 0-255 each, higher=darker/more line detected), battery voltage "
+            "(vbat_mv), and IMU (imu.ok, imu.ax/ay/az in g, imu.gx/gy/gz in deg/s). "
+            "Use this instead of scan_area when you need numeric sensor readings rather "
+            "than a camera image.",
+        .input_schema_json =
+            "{\"type\":\"object\",\"properties\":{},\"required\":[]}",
+        .execute = tool_read_sensors_execute,
+    };
+    register_tool(&rs);
+
+    /* Register speak — B-2 PoC: 定型WAVフレーズのみ(AquesTalk頒布ライセンス未取得のため)。
+     * 最後の空きスロット(16/16)を使用。 */
+    mimi_tool_t sp = {
+        .name = "speak",
+        .description =
+            "Make the robot speak a fixed pre-recorded phrase through its speaker. "
+            "This PoC only supports phrase='konnichiwa' (a greeting). Arbitrary text-to-speech "
+            "is not available (AquesTalk distribution license not yet obtained).",
+        .input_schema_json =
+            "{\"type\":\"object\","
+            "\"properties\":{\"phrase\":{\"type\":\"string\",\"enum\":[\"konnichiwa\"],"
+            "\"description\":\"Which fixed phrase to speak\"}},"
+            "\"required\":[]}",
+        .execute = tool_speak_execute,
+    };
+    register_tool(&sp);
 
     build_tools_json();
 

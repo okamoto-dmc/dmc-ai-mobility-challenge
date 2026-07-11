@@ -32,6 +32,8 @@ idf_component_register(
         "web/dashboard_server.c"
         "web/cam_stream_server.c"
         "tools/tool_tof.c"
+        "tools/tool_speak.c"
+        "tools/tool_sensors.c"
         "vision/course_preview.c"
     INCLUDE_DIRS
         "."

@@ -13,6 +13,7 @@
 #include <M5Unified.h>
 #include <Wire.h>
 #include <VL53L0X.h>
+#include "tts_phrases.h"   // B-2: 定型WAVフレーズ（AquesTalk頒布ライセンス未取得のため固定WAV方式で代替）
 
 // ===== ピン割り当て =====
 #define BRIDGE_RX_PIN   1
@@ -49,13 +50,19 @@
 #define CMD_LF_STATE      0xF9   // LF状態取得: 応答 data=[F9, on, state, pos_x10]
 #define CMD_LF_SPEED      0xF8   // カメラ先読み速度スケール: data=[scale% 40-150]
 #define CMD_GET_VBAT      0xF7   // バッテリー電圧取得(INA226): 応答 data=[F7, mv_hi, mv_lo] (0xFFFF=無)
+#define CMD_SPEAK         0xF6   // B-2: 定型フレーズ発話: data=[phrase_id] (0=こんにちは, 1=ガード停止発話)
 
 #define LINE_I2C_ADDR     0x49   // ラインセンサ I2Cアドレス（Motion Baseと同じ G38/G39 バス）
 
 #define RESP_ACK 0x06
 #define RESP_NAK 0x15
 #define WATCHDOG_MS 500UL
-#define DEBUG_UART 0
+#define DEBUG_UART 1   // ★B-1 PoC計測のため一時的に有効化（ガード反応時間をSerialログで実測するため）
+
+// ===== B-1: ToF安全ガード =====
+// 制動距離実測(PWM60/80/100)前の暫定値。実測後に安全係数2以上を掛けて確定する。
+#define TOF_GUARD_D_MIN_MM   150
+#define TOF_GUARD_POLL_MS    100   // VL53L0Xの連続測距更新周期(100ms)に合わせる
 
 // ===== VL53L0X =====
 static const uint8_t TOF_CANDIDATES[][2] = {
@@ -81,6 +88,12 @@ unsigned long lastCmdMillis = 0;
 bool motorsActive  = false;
 bool motionBaseOk  = false;
 bool inaAvailable  = false;   // INA226電源モニタ(0x40)の有無
+
+/* B-1追加修正: ToFガードが前進・後退を区別できるようにするための方向追跡。
+ * CH1(REG_MOTOR_SPEED_CH1)は前進時に負、CH2(REG_MOTOR_SPEED_CH2)は前進時に正
+ * になる実機の極性規約(tool_robot.cのINVERT_LEFT=true/INVERT_RIGHT=falseに対応)。
+ * よって (ch2 - ch1) > 0 なら前進バイアス、<=0 なら後退orその場停止/旋回とみなす。 */
+static int8_t s_lastCh1 = 0, s_lastCh2 = 0;
 
 // ============================================================================
 // Motion Base I2C ヘルパー
@@ -160,6 +173,19 @@ void playStartupChime() { M5.Speaker.tone(880,150); M5.Speaker.tone(1108,150); M
 void playACK()           { M5.Speaker.tone(1400,45); }
 void playNAK()           { M5.Speaker.tone(280,130); }
 void playWatchdogFired() { M5.Speaker.tone(600,90); M5.Speaker.tone(600,90); }
+void playGuardTripped()  { M5.Speaker.tone(200,200); }  // フォールバック用ビープ（発話再生に失敗した場合用）
+
+// ============================================================================
+// B-2: 定型WAV発話（AquesTalk頒布ライセンス未取得のため固定フレーズ方式で代替）
+// phrase_id: 0=こんにちは(テスト用) 1=ガード停止発話「まえが、ちかいです。とまります。」
+// ============================================================================
+static bool speakPhrase(uint8_t phraseId) {
+    switch (phraseId) {
+        case 0: return M5.Speaker.playWav(phrase_konnichiwa, phrase_konnichiwa_len, 1, -1, true);
+        case 1: return M5.Speaker.playWav(phrase_guard_stop,  phrase_guard_stop_len,  1, -1, true);
+        default: return false;
+    }
+}
 
 // ============================================================================
 // CMD_GET_TOF ハンドラ
@@ -286,6 +312,8 @@ static void lfWriteMotors(int pwmL, int pwmR) {
     Wire.write(REG_MOTOR_SPEED_CH2); Wire.write((uint8_t)(int8_t)(pwmR));
     Wire.endTransmission();
     motorsActive = (pwmL != 0) || (pwmR != 0);
+    s_lastCh1 = (int8_t)(-pwmL);
+    s_lastCh2 = (int8_t)(pwmR);
 }
 
 static void lfStop() {
@@ -387,6 +415,61 @@ static void lfCycle() {
     lastCmdMillis = now;                        // ウォッチドッグ抑止
 }
 
+// ============================================================================
+// B-1: ToF安全ガード（決定的・最優先）
+// LF実行中・RC操作中・AIのSET_MOTORS受信中のいずれでも、ToF < D_MIN かつ
+// 前進バイアス(s_lastCh2 - s_lastCh1 > 0、後退時は負)のときのみ強制停止する。
+// 2026-07実機テストで判明: 修正前は後退中も止まってしまい、障害物に接近後は
+// 一切動けなくなる不具合があったため、方向判定を追加した。
+// TOF_GUARD_POLL_MS(100ms)間隔でのみ実センサー読み取りを行い、
+// loop()/lfCycle()の周期を阻害しない。
+// ============================================================================
+static unsigned long lastGuardPollMs = 0;
+static bool guardActive = false;
+uint16_t lastToFmm = 0xFFFF;
+
+static void tofGuardCheck() {
+    if (!tofAvailable) return;
+    unsigned long now = millis();
+    if (now - lastGuardPollMs < TOF_GUARD_POLL_MS) return;
+    lastGuardPollMs = now;
+
+    // LF中はWireがラインセンサーバスにいる可能性が高いため一時的にToFピンへ切替
+    bool needSwitch = lf_on;
+    if (needSwitch) { Wire.end(); Wire.begin(tof_sda, tof_scl, 100000); tof.setBus(&Wire); }
+
+    uint16_t d = tof.readRangeContinuousMillimeters();
+    bool timedOut = tof.timeoutOccurred();
+
+    if (needSwitch) { Wire.end(); Wire.begin(line_sda, line_scl, 100000); }
+
+    if (timedOut) return;   // 読み取り失敗時は判定しない(誤停止よりも既存動作を優先)
+    lastToFmm = d;
+
+    bool obstacleNear = (d < TOF_GUARD_D_MIN_MM);
+    bool driving = motorsActive || lf_on;
+    /* CH1(前進時は負)/CH2(前進時は正)の極性規約より、ch2-ch1が正なら前進バイアス。
+     * わずかなノイズ・信地旋回時のオフセットを無視するため閾値5を設ける。 */
+    bool movingForward = ((int)s_lastCh2 - (int)s_lastCh1) > 5;
+
+    if (obstacleNear && driving && movingForward) {
+        if (!guardActive) {
+#if DEBUG_UART
+            Serial.printf("[GUARD] TRIP t=%lu d=%u D_MIN=%u\n", now, d, TOF_GUARD_D_MIN_MM);
+#endif
+            if (!speakPhrase(1)) playGuardTripped();   // 「まえが、ちかいです。とまります。」／失敗時はビープにフォールバック
+        }
+        guardActive = true;
+        stopAllMotors();
+        if (lf_on) { lf_on = false; lf_state = 0; motorsActive = false; }
+    } else {
+#if DEBUG_UART
+        if (guardActive) Serial.printf("[GUARD] CLEAR t=%lu d=%u\n", now, d);
+#endif
+        guardActive = false;
+    }
+}
+
 void handleGetLine() {
     uint8_t b[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
     if (lf_on) {
@@ -417,6 +500,7 @@ void stopAllMotors() {
     writeMotionReg(REG_MOTOR_SPEED_CH1,0);
     writeMotionReg(REG_MOTOR_SPEED_CH2,0);
     motorsActive=false;
+    s_lastCh1 = 0; s_lastCh2 = 0;
 }
 
 void handleCommand(uint8_t cmd, const uint8_t* data, uint8_t dataLen) {
@@ -432,6 +516,12 @@ void handleCommand(uint8_t cmd, const uint8_t* data, uint8_t dataLen) {
         }
         uint8_t rd[3] = { CMD_GET_VBAT, (uint8_t)(mv >> 8), (uint8_t)(mv & 0xFF) };
         sendResponse(RESP_ACK, rd, 3);
+        return;
+    }
+    if (cmd==CMD_SPEAK) {
+        bool okSpeak = (dataLen >= 1) && speakPhrase(data[0]);
+        uint8_t rd[1] = { CMD_SPEAK };
+        sendResponse(okSpeak ? RESP_ACK : RESP_NAK, rd, 1);
         return;
     }
     if (cmd==CMD_LF_STATE) {
@@ -489,6 +579,8 @@ void handleCommand(uint8_t cmd, const uint8_t* data, uint8_t dataLen) {
                     (int8_t)data[0],data[0],(int8_t)data[1],data[1],ok);
 #endif
                 motorsActive=((int8_t)data[0]!=0)||((int8_t)data[1]!=0);
+                s_lastCh1 = (int8_t)data[0];
+                s_lastCh2 = (int8_t)data[1];
                 lastCmdMillis=millis();
             } else ok=false;
             break;
@@ -635,6 +727,7 @@ void loop() {
     while(BridgeSerial.available()){
         parseByte((uint8_t)BridgeSerial.read());
     }
+    tofGuardCheck();     // ★B-1安全ガード最優先（LF/RC/AI駆動のいずれも上書きして停止させうる）
     if (lf_on) {
         lfCycle();   // オンボード制御ループ (~125Hz)。内部でウォッチドッグ抑止
     } else if(motorsActive&&(millis()-lastCmdMillis>WATCHDOG_MS)){

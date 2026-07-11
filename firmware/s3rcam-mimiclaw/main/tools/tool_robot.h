@@ -10,6 +10,10 @@ esp_err_t tool_claw_open_execute(const char *input_json, char *output, size_t ou
 esp_err_t tool_claw_close_execute(const char *input_json, char *output, size_t output_size);
 esp_err_t tool_claw_set_angle_execute(const char *input_json, char *output, size_t output_size);
 
+/* B-3: ツール統合版。claw_open/close/set_angle → claw、motor_drive/stop → motor */
+esp_err_t tool_claw_execute(const char *input_json, char *output, size_t output_size);
+esp_err_t tool_motor_execute(const char *input_json, char *output, size_t output_size);
+
 /* キャリブレーション用：CLIからサーボ(CH1-4)をATOM Lite Bridge経由で直接操作
  * reg=0x00+(ch-1) (Atomic Motion Baseのサーボ角レジスタ番号に対応, ch=1-4)
  * val=0 → SERVO_DETACH(ch) / val!=0 → SET_SERVO(ch, val) */
@@ -51,6 +55,10 @@ esp_err_t bridge_get_line(uint8_t *buf4);
 /* VoiceS3R 経由で INA226(0x40) のバッテリー電圧(mV)を読む。
  * INA226非搭載(Motion Base v1.0)時は ESP_ERR_NOT_FOUND。 */
 esp_err_t bridge_get_vbat(uint16_t *mv);
+
+/* B-2: VoiceS3R に定型WAVフレーズを発話させる (CMD_SPEAK 0xF6)。
+ * phrase_id: 0=こんにちは(テスト用) 1=ガード停止発話（通常はVoiceS3R側が自動再生） */
+esp_err_t bridge_speak(uint8_t phrase_id);
 
 /* Atomic Motion Base は ATOM Lite Bridge (UART, Port A: TX=G1/RX=G2) に
  * 移行済み。Port A は UART として使用されるため、I2C_NUM_0 (GPIO38/39) バスは
