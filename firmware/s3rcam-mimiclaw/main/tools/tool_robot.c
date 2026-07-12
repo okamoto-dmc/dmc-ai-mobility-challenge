@@ -859,6 +859,90 @@ esp_err_t bridge_speak(uint8_t phrase_id)
     return bridge_send_cmd(BRIDGE_CMD_SPEAK, data, sizeof(data));
 }
 
+/* ToF安全ガードの有効/無効・停止距離をダッシュボードから変更する。
+ * 電源断/リセットでは継承されず、必ず有効・150mmの安全側に戻る(VoiceS3R側の仕様)。
+ * テレメトリ表示用に直近の設定値をS3R-CAM側でキャッシュする(毎回UART往復させないため)。 */
+#define BRIDGE_CMD_SET_GUARD  0xF5
+#define BRIDGE_CMD_GET_GUARD  0xF4
+static bool     s_guardEnabledCache = true;
+static uint16_t s_guardDMinCache    = 150;
+
+esp_err_t bridge_set_guard(bool enabled, uint16_t d_min_mm)
+{
+    uint8_t data[3] = { (uint8_t)(enabled ? 1 : 0), (uint8_t)(d_min_mm >> 8), (uint8_t)(d_min_mm & 0xFF) };
+    esp_err_t ret = bridge_send_cmd(BRIDGE_CMD_SET_GUARD, data, sizeof(data));
+    if (ret == ESP_OK) {
+        s_guardEnabledCache = enabled;
+        s_guardDMinCache = d_min_mm;
+    }
+    return ret;
+}
+
+void tool_robot_get_guard_cache(bool *enabled, uint16_t *d_min_mm)
+{
+    if (enabled) *enabled = s_guardEnabledCache;
+    if (d_min_mm) *d_min_mm = s_guardDMinCache;
+}
+
+/* VoiceS3R の現在のガード状態(有効/無効・D_MIN)を取得: 応答 body=[01,ACK,F4,enabled,hi,lo] (LEN=6) */
+esp_err_t bridge_get_guard(bool *enabled, uint16_t *d_min_mm)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    if (!enabled || !d_min_mm) return ESP_ERR_INVALID_ARG;
+
+    uint8_t pkt[9];
+    uint8_t idx = 0;
+    pkt[idx++] = 0xAA; pkt[idx++] = 0x55;
+    pkt[idx++] = 2;
+    pkt[idx++] = 0x01; pkt[idx++] = BRIDGE_CMD_GET_GUARD;
+    pkt[idx++] = bridge_crc8(&pkt[3], 2);
+    pkt[idx++] = 0x55; pkt[idx++] = 0xAA;
+
+    if (s_bridge_mutex && xSemaphoreTake(s_bridge_mutex, pdMS_TO_TICKS(400)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    uart_flush_input(BRIDGE_UART_PORT);
+    uart_write_bytes(BRIDGE_UART_PORT, (const char *)pkt, idx);
+
+    enum { WAIT_H1, WAIT_H2, WAIT_LEN, WAIT_BODY, WAIT_CRC, WAIT_F1, WAIT_F2 } st = WAIT_H1;
+    uint8_t body[8] = {0};
+    uint8_t body_len = 0, body_idx = 0;
+    int64_t deadline_us = esp_timer_get_time() + 250000LL;
+    esp_err_t ret = ESP_ERR_TIMEOUT;
+
+    while (esp_timer_get_time() < deadline_us) {
+        uint8_t b;
+        TickType_t remain = pdMS_TO_TICKS((deadline_us - esp_timer_get_time()) / 1000 + 1);
+        if (uart_read_bytes(BRIDGE_UART_PORT, &b, 1, remain) != 1) break;
+        switch (st) {
+        case WAIT_H1: if (b == 0xAA) st = WAIT_H2; break;
+        case WAIT_H2: st = (b == 0x55) ? WAIT_LEN : WAIT_H1; break;
+        case WAIT_LEN:
+            if (b == 0 || b > 8) { st = WAIT_H1; break; }
+            body_len = b; body_idx = 0; st = WAIT_BODY; break;
+        case WAIT_BODY:
+            body[body_idx++] = b;
+            if (body_idx >= body_len) st = WAIT_CRC;
+            break;
+        case WAIT_CRC:
+            if (bridge_crc8(body, body_len) != b) { st = WAIT_H1; break; }
+            st = WAIT_F1; break;
+        case WAIT_F1: st = (b == 0x55) ? WAIT_F2 : WAIT_H1; break;
+        case WAIT_F2:
+            if (b == 0xAA && body_len >= 6 &&
+                body[0] == 0x01 && body[1] == BRIDGE_ACK && body[2] == BRIDGE_CMD_GET_GUARD) {
+                *enabled = (body[3] != 0);
+                *d_min_mm = ((uint16_t)body[4] << 8) | body[5];
+                ret = ESP_OK;
+            }
+            st = WAIT_H1;
+            goto guard_done;
+        }
+    }
+guard_done:
+    if (s_bridge_mutex) xSemaphoreGive(s_bridge_mutex);
+    return ret;
+}
+
 /* VoiceS3R の LF 状態を取得: 応答 body=[01,ACK,F9,on,state,pos_x10] (LEN=6) */
 static esp_err_t bridge_lf_state(uint8_t *on, uint8_t *state)
 {

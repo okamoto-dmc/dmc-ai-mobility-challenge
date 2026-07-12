@@ -1,0 +1,53 @@
+Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-NC-SA 4.0)
+
+Copyright (c) DMC AI-Mobility Challenge
+
+This work (all firmware, documentation, and tooling in this repository) is
+licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
+International License (CC BY-NC-SA 4.0).
+
+Full legal text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
+Human-readable summary (not a substitute for the license): https://creativecommons.org/licenses/by-nc-sa/4.0/
+
+--------------------------------------------------------------------------------
+Summary of terms (for convenience only — the full legal text above governs)
+--------------------------------------------------------------------------------
+
+You are free to:
+
+  Share — copy and redistribute the material in any medium or format
+  Adapt — remix, transform, and build upon the material
+
+Under the following terms:
+
+  Attribution — You must give appropriate credit to the original project
+    (DMC AI-Mobility Challenge), provide a link to this license, and indicate
+    if changes were made.
+
+  NonCommercial — You may not use the material for commercial purposes.
+
+  ShareAlike — If you remix, transform, or build upon the material, you must
+    distribute your contributions under the same license (CC BY-NC-SA 4.0) as
+    the original, and make the modified source publicly available.
+
+  No additional restrictions — You may not apply legal terms or technological
+    measures that legally restrict others from doing anything the license
+    permits.
+
+--------------------------------------------------------------------------------
+Notices
+--------------------------------------------------------------------------------
+
+- Event participants (DMC AI-Mobility Challenge) are explicitly permitted and
+  encouraged to fork, modify, and extend this repository for participation in
+  the event and for personal, educational, or research use.
+- Any public or shared distribution of a modified version of this work
+  (including forks shared with other participants) must be released under
+  CC BY-NC-SA 4.0 and must make the modified source available.
+- Commercial use of this work, or of any derivative work based on it, is not
+  permitted under this license. For commercial licensing inquiries, contact
+  the repository maintainer.
+
+THE SOFTWARE AND DOCUMENTATION ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED. ROBOTICS HARDWARE INVOLVES PHYSICAL RISK; USE AT
+YOUR OWN RISK AND FOLLOW ALL SAFETY GUIDANCE IN THE DOCUMENTATION.

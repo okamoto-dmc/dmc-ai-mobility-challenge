@@ -60,6 +60,15 @@ esp_err_t bridge_get_vbat(uint16_t *mv);
  * phrase_id: 0=こんにちは(テスト用) 1=ガード停止発話（通常はVoiceS3R側が自動再生） */
 esp_err_t bridge_speak(uint8_t phrase_id);
 
+/* ToF安全ガード(D_MIN)の有効/無効・停止距離をダッシュボードから変更する。
+ * 電源断/リセットでは継承されず、必ず有効・150mmの安全側に戻る(VoiceS3R側の仕様)。 */
+esp_err_t bridge_set_guard(bool enabled, uint16_t d_min_mm);
+esp_err_t bridge_get_guard(bool *enabled, uint16_t *d_min_mm);
+
+/* 直近にbridge_set_guard()で設定した値をS3R-CAM側のキャッシュから取得(UART往復なし)。
+ * 起動直後(未設定)はデフォルト値 enabled=true, d_min_mm=150 を返す。 */
+void tool_robot_get_guard_cache(bool *enabled, uint16_t *d_min_mm);
+
 /* Atomic Motion Base は ATOM Lite Bridge (UART, Port A: TX=G1/RX=G2) に
  * 移行済み。Port A は UART として使用されるため、I2C_NUM_0 (GPIO38/39) バスは
  * この構成では作成されない（常に NULL を返す。ATOM Lite Bridge とは無関係）。

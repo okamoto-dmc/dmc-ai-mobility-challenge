@@ -51,6 +51,8 @@
 #define CMD_LF_SPEED      0xF8   // カメラ先読み速度スケール: data=[scale% 40-150]
 #define CMD_GET_VBAT      0xF7   // バッテリー電圧取得(INA226): 応答 data=[F7, mv_hi, mv_lo] (0xFFFF=無)
 #define CMD_SPEAK         0xF6   // B-2: 定型フレーズ発話: data=[phrase_id] (0=こんにちは, 1=ガード停止発話)
+#define CMD_SET_GUARD     0xF5   // ToFガード設定: data=[enabled(0/1), d_min_hi, d_min_lo]
+#define CMD_GET_GUARD     0xF4   // ToFガード状態取得: 応答 data=[F4, enabled, d_min_hi, d_min_lo]
 
 #define LINE_I2C_ADDR     0x49   // ラインセンサ I2Cアドレス（Motion Baseと同じ G38/G39 バス）
 
@@ -60,8 +62,12 @@
 #define DEBUG_UART 1   // ★B-1 PoC計測のため一時的に有効化（ガード反応時間をSerialログで実測するため）
 
 // ===== B-1: ToF安全ガード =====
-// 制動距離実測(PWM60/80/100)前の暫定値。実測後に安全係数2以上を掛けて確定する。
-#define TOF_GUARD_D_MIN_MM   150
+// D_MIN=150mmはB-1実測で確定した凍結値（最大コースト距離23mm×安全係数2以上）。
+// ダッシュボードから有効/無効・距離を変更できるようランタイム変数化。
+// 起動時は必ず安全側(有効・150mm)に初期化し、無効化状態は電源断で引き継がない。
+#define TOF_GUARD_D_MIN_DEFAULT_MM   150
+static bool     s_guardEnabled = true;
+static uint16_t s_guardDMinMm  = TOF_GUARD_D_MIN_DEFAULT_MM;
 #define TOF_GUARD_POLL_MS    100   // VL53L0Xの連続測距更新周期(100ms)に合わせる
 
 // ===== VL53L0X =====
@@ -444,9 +450,11 @@ static void tofGuardCheck() {
     if (needSwitch) { Wire.end(); Wire.begin(line_sda, line_scl, 100000); }
 
     if (timedOut) return;   // 読み取り失敗時は判定しない(誤停止よりも既存動作を優先)
-    lastToFmm = d;
+    lastToFmm = d;           // 無効化中もテレメトリ用に距離は更新し続ける
 
-    bool obstacleNear = (d < TOF_GUARD_D_MIN_MM);
+    if (!s_guardEnabled) { guardActive = false; return; }   // ダッシュボードから無効化された場合は判定自体をスキップ
+
+    bool obstacleNear = (d < s_guardDMinMm);
     bool driving = motorsActive || lf_on;
     /* CH1(前進時は負)/CH2(前進時は正)の極性規約より、ch2-ch1が正なら前進バイアス。
      * わずかなノイズ・信地旋回時のオフセットを無視するため閾値5を設ける。 */
@@ -455,7 +463,7 @@ static void tofGuardCheck() {
     if (obstacleNear && driving && movingForward) {
         if (!guardActive) {
 #if DEBUG_UART
-            Serial.printf("[GUARD] TRIP t=%lu d=%u D_MIN=%u\n", now, d, TOF_GUARD_D_MIN_MM);
+            Serial.printf("[GUARD] TRIP t=%lu d=%u D_MIN=%u\n", now, d, s_guardDMinMm);
 #endif
             if (!speakPhrase(1)) playGuardTripped();   // 「まえが、ちかいです。とまります。」／失敗時はビープにフォールバック
         }
@@ -527,6 +535,33 @@ void handleCommand(uint8_t cmd, const uint8_t* data, uint8_t dataLen) {
     if (cmd==CMD_LF_STATE) {
         int8_t p10 = (int8_t)(lf_posF * 10.0f);
         uint8_t rd[4] = { CMD_LF_STATE, (uint8_t)(lf_on ? 1 : 0), lf_state, (uint8_t)p10 };
+        sendResponse(RESP_ACK, rd, 4);
+        return;
+    }
+    if (cmd==CMD_SET_GUARD) {
+        /* data=[enabled(0/1), d_min_hi, d_min_lo]。安全のため電源断/リセットでは
+         * 継承されず必ず有効・150mmに戻る(グローバル初期値のまま)。 */
+        if (dataLen >= 3) {
+            s_guardEnabled = (data[0] != 0);
+            uint16_t dmin = ((uint16_t)data[1] << 8) | data[2];
+            if (dmin < 30)  dmin = 30;    // センサーの物理的な最短測距限界を下回らないよう下限を設ける
+            if (dmin > 2000) dmin = 2000; // 過大値の誤送信対策
+            s_guardDMinMm = dmin;
+            guardActive = false;
+#if DEBUG_UART
+            Serial.printf("[GUARD] CONFIG enabled=%d d_min=%u\n", s_guardEnabled, s_guardDMinMm);
+#endif
+            uint8_t rd[1] = { CMD_SET_GUARD };
+            sendResponse(RESP_ACK, rd, 1);
+        } else {
+            uint8_t rd[1] = { CMD_SET_GUARD };
+            sendResponse(RESP_NAK, rd, 1);
+        }
+        return;
+    }
+    if (cmd==CMD_GET_GUARD) {
+        uint8_t rd[4] = { CMD_GET_GUARD, (uint8_t)(s_guardEnabled ? 1 : 0),
+                           (uint8_t)(s_guardDMinMm >> 8), (uint8_t)(s_guardDMinMm & 0xFF) };
         sendResponse(RESP_ACK, rd, 4);
         return;
     }

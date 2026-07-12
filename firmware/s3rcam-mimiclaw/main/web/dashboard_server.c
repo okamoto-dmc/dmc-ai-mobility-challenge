@@ -82,6 +82,7 @@ static const char DASHBOARD_HTML[] =
 ".btn.big{width:100%;padding:15px 0;font-size:1.1em;font-weight:700}"
 ".btn.on{background:var(--ok);border-color:var(--ok);color:#04121f}"
 ".btn.amber{color:var(--warn)} .btn.amber.on{background:var(--warn);color:#1a1400}"
+".btn.off-warn{background:var(--crit);border-color:var(--crit);color:#1a0000}"
 ".brow{display:flex;gap:8px;margin-top:8px}"
 ".brow .btn{flex:1}"
 /* RC パッド */
@@ -178,6 +179,16 @@ static const char DASHBOARD_HTML[] =
 "<span id='cac-v' style='min-width:2.5em;text-align:right'>155°</span></div>"
 "</div>"
 
+/* 安全ガード（ToF障害物停止） */
+"<div class='card'>"
+"<h2>安全ガード（ToF障害物停止）</h2>"
+"<button class='btn big' id='guard-btn' onclick='toggleGuard()'>ガード: ON</button>"
+"<div class='cam-row'><span>停止距離(mm)</span>"
+"<input type='range' id='guarddm' min='30' max='500' value='150' oninput='setGuardDist()'>"
+"<span id='guarddm-v' style='min-width:3em;text-align:right'>150mm</span></div>"
+"<div class='hint'>※無効化すると前進中の障害物衝突を防げなくなります。電源を入れ直すと自動的にON・150mmに戻ります</div>"
+"</div>"
+
 /* センサー */
 "<div class='card'>"
 "<h2>センサー <span class='r' id='tool'>---</span></h2>"
@@ -230,6 +241,22 @@ static const char DASHBOARD_HTML[] =
 "function updPV(v,s){pvState=!!v;var b=document.getElementById('pv-btn');if(b){"
 "  b.textContent='カメラ先読み速度調整: '+(pvState?('ON  速度'+s+'%'):'OFF');"
 "  b.className='btn amber'+(pvState?' on':'');}}"
+/* 安全ガード（ToF障害物停止）ON/OFF・停止距離。無効化は誤操作防止のため確認ダイアログを出す */
+"var guardState=true,guardDist=150;"
+"function toggleGuard(){"
+"  if(guardState&&!confirm('安全ガードを無効化します。前進中に障害物へ衝突する恐れがあります。よろしいですか？'))return;"
+"  sendWs({cmd:'guard',enabled:!guardState,d_min:guardDist});}"
+"function setGuardDist(){var v=+document.getElementById('guarddm').value;"
+"  document.getElementById('guarddm-v').textContent=v+'mm';"
+"  clearTimeout(guardTimer);guardTimer=setTimeout(function(){"
+"    sendWs({cmd:'guard',enabled:guardState,d_min:v});},200);}"
+"var guardTimer;"
+"function updGuard(en,dm){guardState=!!en;guardDist=dm;"
+"  var b=document.getElementById('guard-btn');if(b){"
+"    b.textContent='ガード: '+(guardState?'ON':'OFF (無効)');"
+"    b.className='btn big'+(guardState?' on':' off-warn');}"
+"  var s=document.getElementById('guarddm');if(s&&document.activeElement!==s)s.value=dm;"
+"  var sv=document.getElementById('guarddm-v');if(sv)sv.textContent=dm+'mm';}"
 /* バッテリー電圧表示（セル数を自動判定し1セル電圧で色分け） */
 "function updBat(mv){var box=document.getElementById('bat-box');"
 "  if(mv==null||mv<0){set('bat','-- V');set('bat-sub','監視なし');box.className='bat na';return;}"
@@ -337,6 +364,7 @@ static const char DASHBOARD_HTML[] =
 "    if(d.lfbl!=null)initLFB(d.lfbl,d.lfbr,d.lfkp);"
 "    if(d.pv!=null)updPV(d.pv,d.pvs);"
 "    if(d.claw_open!=null)initClaw(d.claw_open,d.claw_close);"
+"    if(d.guard_dmin!=null)updGuard(d.guard_en,d.guard_dmin);"
 "    recLog(d);"
 "  }catch(e){}"
 "}"
@@ -431,21 +459,27 @@ static esp_err_t telemetry_handler(httpd_req_t *req)
     int pv  = course_preview_get_enabled() ? 1 : 0;
     int pvs = course_preview_get_scale();
     int cao, cac; tool_robot_get_claw_angles(&cao, &cac);
+    bool guard_en; uint16_t guard_dmin;
+    tool_robot_get_guard_cache(&guard_en, &guard_dmin);
 
-    char buf[840];
+    char buf[900];
     int len;
     if (imu_ok) {
         len = snprintf(buf, sizeof(buf),
             "%s,\"ax\":%.4f,\"ay\":%.4f,\"az\":%.4f"
             ",\"gx\":%.2f,\"gy\":%.2f,\"gz\":%.2f,\"cam_fps\":%.1f"
             ",\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
-            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d}",
-            base, ax, ay, az, gx, gy, gz, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac);
+            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d"
+            ",\"guard_en\":%d,\"guard_dmin\":%d}",
+            base, ax, ay, az, gx, gy, gz, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
+            guard_en ? 1 : 0, guard_dmin);
     } else {
         len = snprintf(buf, sizeof(buf),
             "%s,\"cam_fps\":%.1f,\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
-            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d}",
-            base, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac);
+            ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d"
+            ",\"guard_en\":%d,\"guard_dmin\":%d}",
+            base, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
+            guard_en ? 1 : 0, guard_dmin);
     }
 
     httpd_resp_set_type(req, "application/json");
@@ -546,6 +580,17 @@ static esp_err_t ws_handler(httpd_req_t *req)
             cJSON *ph = cJSON_GetObjectItem(root, "phrase");
             uint8_t phrase_id = (ph && cJSON_IsNumber(ph)) ? (uint8_t)ph->valuedouble : 0;
             bridge_speak(phrase_id);
+
+        } else if (strcmp(cmd, "guard") == 0) {
+            /* ToF安全ガードの有効/無効・停止距離をダッシュボードから変更する。
+             * {"cmd":"guard","enabled":true/false,"d_min":150}
+             * d_min省略時は現在値を維持できないため、省略時は150mm(安全側デフォルト)を使う。
+             * 無効化は自己責任の操作のため、呼び出し側UIで確認を取ること。 */
+            cJSON *en = cJSON_GetObjectItem(root, "enabled");
+            cJSON *dm = cJSON_GetObjectItem(root, "d_min");
+            bool enabled = en ? cJSON_IsTrue(en) : true;
+            uint16_t d_min = (dm && cJSON_IsNumber(dm)) ? (uint16_t)dm->valuedouble : 150;
+            bridge_set_guard(enabled, d_min);
         }
     }
 
