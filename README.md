@@ -151,11 +151,13 @@ idf.py -p <PORT> flash        # PORT= Windows:COM3 / Mac:/dev/cu.usbmodem… 。
 
 ## ライセンス
 
-本リポジトリは **[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)**（表示 - 非営利 - 継承）の下で公開しています。詳細は[LICENSE](LICENSE)を参照してください。
+本リポジトリの独自部分（`firmware/voices3r-bridge/`、`firmware/s3rcam-mimiclaw/`内のチャレンジ向け改変、`webflash/`・`scripts/`・`docs/`）は **[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)**（表示 - 非営利 - 継承）の下で公開しています。
 
 - ✅ **自由な改変・再配布OK**: イベント参加者はフォーク・改変・拡張して構いません
-- ❌ **商用利用は禁止**: 本リポジトリおよびその改変物を商用目的で利用することはできません
+- ❌ **商用利用は禁止**: 本リポジトリの独自部分およびその改変物を商用目的で利用することはできません
 - 🔁 **改変版の公開義務**: 改変を加えて配布・共有する場合は、変更後のソースを公開する必要があります
 - 🔗 **同一ライセンスの継承**: 改変版も必ず同じ CC BY-NC-SA 4.0 で公開してください
+
+⚠️ **本リポジトリは複数ライセンスの複合構成です**。土台となっている **mimiclaw**（Ziboyan Wang氏によるMITライセンスのOSS）は `firmware/s3rcam-mimiclaw/LICENSE` にオリジナルのMITライセンスをそのまま残しています。MITはサブライセンスを許容するため上記CC BY-NC-SAとの併用自体は問題ありませんが、**mimiclawそのものの素のコードは引き続きMIT（商用利用可）であり、この上位ライセンス表示によって覆されるものではありません**。ESP-IDF・esp32-camera等のEspressifコンポーネント（Apache 2.0）、M5Unified・VL53L0Xライブラリ（MIT）、esp-web-tools（Apache 2.0、CDN参照のみ）も同梱・利用しています。詳細な帰属表示は[LICENSE](LICENSE)のNOTICESを参照してください。
 
 Happy hacking! 🏁

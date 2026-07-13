@@ -2,9 +2,41 @@ Creative Commons Attribution-NonCommercial-ShareAlike 4.0 International (CC BY-N
 
 Copyright (c) DMC AI-Mobility Challenge
 
-This work (all firmware, documentation, and tooling in this repository) is
-licensed under the Creative Commons Attribution-NonCommercial-ShareAlike 4.0
-International License (CC BY-NC-SA 4.0).
+--------------------------------------------------------------------------------
+IMPORTANT — this repository combines multiple licenses (read this first)
+--------------------------------------------------------------------------------
+
+This repository is a combined work. It contains:
+
+  1. Original material created for the DMC AI-Mobility Challenge — including
+     `firmware/voices3r-bridge/` (the ATOM VoiceS3R motion-bridge / line-follow
+     / ToF-guard firmware), the challenge-specific modifications inside
+     `firmware/s3rcam-mimiclaw/` (tool integrations, ToF safety guard, TTS,
+     dashboard features, SOUL.md, etc. — see git history for the diff against
+     upstream mimiclaw), `webflash/`, `scripts/`, and `docs/`.
+
+  2. mimiclaw, an MIT-licensed open-source project by Ziboyan Wang, vendored
+     under `firmware/s3rcam-mimiclaw/`. Its original MIT license is preserved
+     unmodified at `firmware/s3rcam-mimiclaw/LICENSE`. MIT permits sublicensing,
+     so this repository's additional NonCommercial/ShareAlike terms apply to
+     this project's own combined distribution — but the MIT grant on the
+     unmodified/underlying mimiclaw code itself is not revoked by that: anyone
+     can still obtain mimiclaw from its original source under plain MIT terms,
+     including for commercial use. See NOTICES below for the full list of
+     third-party components (all MIT / Apache-2.0, no copyleft) built into the
+     compiled binaries under `webflash/`.
+
+**The CC BY-NC-SA 4.0 terms below apply to item (1), this project's own
+original material and its combined distribution as a whole. They do not
+purport to revoke or narrow the separate MIT license that already applies to
+mimiclaw itself (item 2).** If you only want the original, unmodified mimiclaw
+project under plain MIT (no NonCommercial/ShareAlike restriction), get it from
+its own upstream repository instead of from here.
+
+--------------------------------------------------------------------------------
+
+This work is licensed under the Creative Commons Attribution-NonCommercial-
+ShareAlike 4.0 International License (CC BY-NC-SA 4.0).
 
 Full legal text: https://creativecommons.org/licenses/by-nc-sa/4.0/legalcode
 Human-readable summary (not a substitute for the license): https://creativecommons.org/licenses/by-nc-sa/4.0/
@@ -21,8 +53,9 @@ You are free to:
 Under the following terms:
 
   Attribution — You must give appropriate credit to the original project
-    (DMC AI-Mobility Challenge), provide a link to this license, and indicate
-    if changes were made.
+    (DMC AI-Mobility Challenge, and mimiclaw by Ziboyan Wang for the parts
+    derived from it — see NOTICES), provide a link to this license, and
+    indicate if changes were made.
 
   NonCommercial — You may not use the material for commercial purposes.
 
@@ -35,18 +68,42 @@ Under the following terms:
     permits.
 
 --------------------------------------------------------------------------------
-Notices
+NOTICES — third-party components
 --------------------------------------------------------------------------------
 
-- Event participants (DMC AI-Mobility Challenge) are explicitly permitted and
-  encouraged to fork, modify, and extend this repository for participation in
-  the event and for personal, educational, or research use.
-- Any public or shared distribution of a modified version of this work
-  (including forks shared with other participants) must be released under
-  CC BY-NC-SA 4.0 and must make the modified source available.
-- Commercial use of this work, or of any derivative work based on it, is not
-  permitted under this license. For commercial licensing inquiries, contact
-  the repository maintainer.
+None of the following are copyleft licenses, and none prohibit combining with
+additional restrictions in a downstream distribution such as this one. They
+are listed here to satisfy their attribution/notice requirements.
+
+  mimiclaw                      MIT License, Copyright (c) 2026 Ziboyan Wang
+                                 firmware/s3rcam-mimiclaw/LICENSE (unmodified)
+
+  ESP-IDF (Espressif)            Apache License 2.0
+  espressif/esp32-camera         Apache License 2.0
+  espressif/esp_websocket_client Apache License 2.0
+  FreeRTOS (used within ESP-IDF) MIT License
+                                 (compiled into the webflash/s3rcam/*.bin images)
+
+  M5Unified / M5GFX (M5Stack)    MIT License
+  VL53L0X Arduino Library        MIT License, Copyright (c) Pololu Corporation
+                                 (compiled into the webflash/voices3r/*.bin images)
+
+  esp-web-tools                  Apache License 2.0
+                                 (loaded at runtime from unpkg.com by
+                                 webflash/index.html; not vendored into this
+                                 repository)
+
+--------------------------------------------------------------------------------
+
+- Event participants are explicitly permitted and encouraged to fork, modify,
+  and extend this repository's original material for participation in the
+  event and for personal, educational, or research use.
+- Any public or shared distribution of a modified version of the original
+  material (including forks shared with other participants) must be released
+  under CC BY-NC-SA 4.0 and must make the modified source available.
+- Commercial use of the original material in this repository, or of any
+  derivative work based on it, is not permitted under this license. For
+  commercial licensing inquiries, contact the repository maintainer.
 
 THE SOFTWARE AND DOCUMENTATION ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
 KIND, EXPRESS OR IMPLIED. ROBOTICS HARDWARE INVOLVES PHYSICAL RISK; USE AT
