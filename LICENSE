@@ -86,6 +86,7 @@ are listed here to satisfy their attribution/notice requirements.
 
   M5Unified / M5GFX (M5Stack)    MIT License
   VL53L0X Arduino Library        MIT License, Copyright (c) Pololu Corporation
+  M5Chain (M5Stack)              MIT License, Copyright (c) 2026 M5Stack Technology CO LTD
                                  (compiled into the webflash/voices3r/*.bin images)
 
   esp-web-tools                  Apache License 2.0

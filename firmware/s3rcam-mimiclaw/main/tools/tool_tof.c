@@ -50,6 +50,15 @@ static void tof_polling_task(void *arg) {
                 ESP_LOGW(TAG, "bridge_get_tof failed: %s", esp_err_to_name(err));
         }
 
+        /* トライアル: M5Stack Chain ToF (UARTデイジーチェーン) を読んで telemetry に反映 */
+        uint16_t chain_mm = 0;
+        esp_err_t chain_err = bridge_get_chain_tof(&chain_mm);
+        if (chain_err == ESP_OK) {
+            telemetry_set_chain_tof((int)chain_mm);
+        } else {
+            telemetry_set_chain_tof(-1);
+        }
+
         /* ラインセンサ(0x49)4ch を読んで telemetry とターミナルに反映（約1秒ごと） */
         if (log_interval % 2 == 0) {
             uint8_t ln[4] = {0xFF,0xFF,0xFF,0xFF};

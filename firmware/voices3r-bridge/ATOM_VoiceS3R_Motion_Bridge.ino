@@ -13,6 +13,7 @@
 #include <M5Unified.h>
 #include <Wire.h>
 #include <VL53L0X.h>
+#include <M5Chain.h>       // トライアル: M5Stack Chain ToF (VL53L0C, UARTデイジーチェーン)
 #include "tts_phrases.h"   // B-2: 定型WAVフレーズ（AquesTalk頒布ライセンス未取得のため固定WAV方式で代替）
 
 // ===== ピン割り当て =====
@@ -53,6 +54,7 @@
 #define CMD_SPEAK         0xF6   // B-2: 定型フレーズ発話: data=[phrase_id] (0=こんにちは, 1=ガード停止発話)
 #define CMD_SET_GUARD     0xF5   // ToFガード設定: data=[enabled(0/1), d_min_hi, d_min_lo]
 #define CMD_GET_GUARD     0xF4   // ToFガード状態取得: 応答 data=[F4, enabled, d_min_hi, d_min_lo]
+#define CMD_GET_CHAIN_TOF 0xF3   // トライアル: Chain ToF距離取得: 応答 data=[F3, mm_hi, mm_lo] (0xFFFF=未検出/失敗)
 
 #define LINE_I2C_ADDR     0x49   // ラインセンサ I2Cアドレス（Motion Baseと同じ G38/G39 バス）
 
@@ -88,6 +90,20 @@ static const uint8_t LINE_CANDIDATES[][2] = {
     {6,5},{5,6},{38,39},{39,38},{7,8},{8,7},{8,9},{9,8},{13,15},{15,13}
 };
 static const int LINE_NUM_CANDIDATES = 10;
+
+// ===== トライアル: M5Stack Chain ToF (VL53L0C, UARTデイジーチェーン, https://www.switch-science.com/products/11001) =====
+// Motion Base Port B / Port C のどちらのGroveケーブルに挿しても動くよう、
+// 既存のTOF_CANDIDATES/LINE_CANDIDATESと同じ実績ピンプールを起動時にスキャンする
+// (I2Cのアドレス自動判定と同じ考え方。UARTなのでGET_DEVICE_TYPE照会で応答有無を見る)。
+// 既にToF(I2C)/ラインセンサが確定使用中のピンとは重複させない。
+Chain chainBus;
+HardwareSerial ChainUART(2);
+bool    chainTofAvailable = false;
+uint8_t chain_rx = 0, chain_tx = 0;
+static const uint8_t CHAIN_CANDIDATES[][2] = {
+    {6,5},{5,6},{7,8},{8,7},{8,9},{9,8},{13,15},{15,13},{3,4},{4,3},{38,39},{39,38}
+};
+static const int CHAIN_NUM_CANDIDATES = 12;
 
 HardwareSerial BridgeSerial(1);
 unsigned long lastCmdMillis = 0;
@@ -565,6 +581,17 @@ void handleCommand(uint8_t cmd, const uint8_t* data, uint8_t dataLen) {
         sendResponse(RESP_ACK, rd, 4);
         return;
     }
+    if (cmd==CMD_GET_CHAIN_TOF) {
+        uint16_t dist = 0xFFFF;
+        if (chainTofAvailable) {
+            uint16_t d;
+            chain_status_t st = chainBus.getToFDistance(1, &d, 200);
+            if (st == CHAIN_OK) dist = d;
+        }
+        uint8_t rd[3] = { CMD_GET_CHAIN_TOF, (uint8_t)(dist >> 8), (uint8_t)(dist & 0xFF) };
+        sendResponse(RESP_ACK, rd, 3);
+        return;
+    }
     // 手動操作(RC/停止)はライントレースを自動解除（安全: ダッシュボード■で即停止）
     if (lf_on && (cmd==CMD_SET_MOTORS || cmd==CMD_STOP_ALL || cmd==CMD_SET_SERVO)) {
         lf_on = false; lf_state = 0;
@@ -693,15 +720,52 @@ void setup() {
     motionBaseOk = probeMotionBase();
     inaAvailable = probeIna226();   // 電源モニタINA226(0x40)の有無 (Motion Base v1.1+)
 
-    // 2. VL53L0X スキャン: 見つかったら Wire をそこに固定し連続測距開始
+    // 2. トライアル: Chain ToF (UARTデイジーチェーン) スキャン。Port B/Port Cどちらでも
+    //    動くよう候補ピンを順に試す。
+    //    ★VL53L0X/ラインセンサのI2Cスキャンより先に行う: I2C(Wire)の
+    //    beginTransmission/endTransmissionはSCL/SDAピンをbit-bangでトグルするため、
+    //    Chain ToFのUART RXピンに繋がった候補ピンへ後からI2C探索をかけると、そのパルスが
+    //    Chain ToF側STM32のUART受信をノイズとして誤って取り込み、直後のUARTハンドシェイクに
+    //    応答しなくなる（framingエラー等で詰まる）ことが実機で確認された。そのためChain ToFの
+    //    UARTプロトコル確認(CRC付き, isDeviceConnected)を他のI2Cスキャンより先に行い、
+    //    そのピンにI2C探索が触れないようにする。
+    for(int i=0; i<CHAIN_NUM_CANDIDATES; i++){
+        uint8_t rx=CHAIN_CANDIDATES[i][0], tx=CHAIN_CANDIDATES[i][1];
+        chainBus.begin(&ChainUART, 115200, rx, tx);
+        delay(30);   // Chain ToF側のSTM32起動待ち
+        bool connOk = chainBus.isDeviceConnected(3, 50);
+#if DEBUG_UART
+        Serial.printf("[dbg] Chain probe RX=G%d TX=G%d connected=%d\n", rx, tx, connOk);
+#endif
+        if (connOk) {
+            chain_rx = rx; chain_tx = tx;
+            chainTofAvailable = true;
+#if DEBUG_UART
+            Serial.printf("Chain ToF found RX=G%d TX=G%d\n", rx, tx);
+#endif
+            break;
+        }
+        ChainUART.end();
+    }
+    // ★Chain ToFのデバイス設定(enum/mode/time)は、この直後ではなく、
+    //   VL53L0X/ラインセンサのI2Cスキャンが完了した後にまとめて行う
+    //   (下記「Chain ToFデバイス設定」ブロック参照・理由もそちらに記載)。
+
+    // 3. VL53L0X スキャン: 見つかったら Wire をそこに固定し連続測距開始。
+    //    Chain ToFで確定済みのピンは除外する。
     tof.setTimeout(200);
     for(int i=0; i<TOF_NUM_CANDIDATES; i++){
         uint8_t sda=TOF_CANDIDATES[i][0], scl=TOF_CANDIDATES[i][1];
+        if (chainTofAvailable && ((sda==chain_rx&&scl==chain_tx)||(sda==chain_tx&&scl==chain_rx))) continue;
         Wire.end();
         Wire.begin(sda, scl, 100000);
         delay(5);
         Wire.beginTransmission(0x29);
-        if(Wire.endTransmission() != 0) continue;  // not found, try next
+        uint8_t tofErr = Wire.endTransmission();
+#if DEBUG_UART
+        Serial.printf("[dbg] TOF probe SDA=G%d SCL=G%d addr=0x29 err=%d\n", sda, scl, tofErr);
+#endif
+        if(tofErr != 0) continue;  // not found, try next
         tof.setBus(&Wire);
         if(tof.init()){
             tof_sda=sda; tof_scl=scl; tofAvailable=true;
@@ -723,14 +787,21 @@ void setup() {
 #endif
     }
 
-    // 3. ラインセンサ(0x49) スキャン: 候補ピンで 0x49 が ACK するピンを探す
+    // 4. ラインセンサ(0x49) スキャン: 候補ピンで 0x49 が ACK するピンを探す。
+    //    Chain ToF/VL53L0Xで確定済みのピンは除外する。
     for(int i=0; i<LINE_NUM_CANDIDATES; i++){
         uint8_t sda=LINE_CANDIDATES[i][0], scl=LINE_CANDIDATES[i][1];
+        if (chainTofAvailable && ((sda==chain_rx&&scl==chain_tx)||(sda==chain_tx&&scl==chain_rx))) continue;
+        if (tofAvailable && ((sda==tof_sda&&scl==tof_scl)||(sda==tof_scl&&scl==tof_sda))) continue;
         Wire.end();
         Wire.begin(sda, scl, 100000);
         delay(5);
         Wire.beginTransmission(LINE_I2C_ADDR);
-        if(Wire.endTransmission() == 0){
+        uint8_t lineErr = Wire.endTransmission();
+#if DEBUG_UART
+        Serial.printf("[dbg] LINE probe SDA=G%d SCL=G%d addr=0x49 err=%d\n", sda, scl, lineErr);
+#endif
+        if(lineErr == 0){
             line_sda=sda; line_scl=scl; lineAvailable=true;
 #if DEBUG_UART
             Serial.printf("LINE(0x49) found SDA=G%d SCL=G%d\n", sda, scl);
@@ -743,8 +814,53 @@ void setup() {
     if(tofAvailable) { Wire.begin(tof_sda, tof_scl, 100000); tof.setBus(&Wire); }
     else             { Wire.begin(MOTION_SDA_PIN, MOTION_SCL_PIN, 100000); }
 
+    // ===== Chain ToFデバイス設定 =====
+    // ★VL53L0X/ラインセンサのI2C(Wire)スキャンが完了した"後"に行う。
+    //   Chain ToF検出直後にUART2(ChainUART)へ enum/setMeasureMode 等を送っても、
+    //   その後で他候補ピンに対しWire.end()/begin()を何度も繰り返すI2Cスキャンが走ると、
+    //   ChainUART自体のピンとは重複していないにもかかわらず、以降のgetToFDistance()/
+    //   getToFMeasureCompleteFlag()が原因不明のタイムアウトを起こし続ける現象が実機で
+    //   確認された（ESP32-S3のペリフェラル/GPIOマトリクス関連の何らかの副作用と推測）。
+    //   対策として、全I2Cスキャンが終わってから ChainUART を一度クリーンに再初期化し、
+    //   その後で初めてデバイス設定(enum/getDeviceType/setMeasureMode/setMeasureTime)を
+    //   行う。この順序で実機検証済み(distance値が継続して正常取得できることを確認)。
+    if (chainTofAvailable) {
+        ChainUART.end();
+        delay(20);
+        chainBus.begin(&ChainUART, 115200, chain_rx, chain_tx);
+        delay(30);
+
+        uint16_t chainDevNum = 0;
+        chain_status_t enumSt = chainBus.getDeviceNum(&chainDevNum, 200);
 #if DEBUG_UART
-    Serial.printf("motionBaseOk=%d tofAvailable=%d lineAvailable=%d\n",motionBaseOk,tofAvailable,lineAvailable);
+        Serial.printf("[dbg] Chain enum status=%d deviceNum=%u\n", (int)enumSt, chainDevNum);
+#endif
+        chain_device_type_t chainDevType;
+        chain_status_t typeSt = chainBus.getDeviceType(1, &chainDevType, 200);
+#if DEBUG_UART
+        Serial.printf("[dbg] Chain getDeviceType(id=1) status=%d type=0x%04X (TOF=0x0005)\n",
+                      (int)typeSt, (unsigned)chainDevType);
+#endif
+        // 連続測定モードに設定しないと getToFDistance() が値を返さない
+        // (公式ToF_Example/Continuous.ino準拠。デフォルトはSINGLE測定で明示トリガが必要なため)。
+        uint8_t chainOpStatus = 0;
+        chain_status_t modeSt = chainBus.setToFMeasureMode(1, CHAIN_TOF_MODE_CONTINUOUS, &chainOpStatus, 200);
+#if DEBUG_UART
+        Serial.printf("[dbg] Chain setMeasureMode(CONTINUOUS) status=%d opStatus=%d\n", (int)modeSt, chainOpStatus);
+#endif
+        // 測定周期(ms)も明示設定する(公式サンプル準拠)。
+        uint8_t chainTimeStatus = 0;
+        chain_status_t timeSt = chainBus.setToFMeasureTime(1, 33, &chainTimeStatus, 200);
+#if DEBUG_UART
+        Serial.printf("[dbg] Chain setMeasureTime(33ms) status=%d opStatus=%d\n", (int)timeSt, chainTimeStatus);
+#endif
+        // ★setToFMeasureStatus(START)は呼ばない: 公式ToF_Example/Continuous.ino準拠
+        //   (CONTINUOUSモードではSTART不要)。
+    }
+
+#if DEBUG_UART
+    Serial.printf("motionBaseOk=%d tofAvailable=%d lineAvailable=%d chainTofAvailable=%d\n",
+                  motionBaseOk,tofAvailable,lineAvailable,chainTofAvailable);
 #endif
 
     if(motionBaseOk){ playMotionBaseOK(); } else { playMotionBaseNG(); }

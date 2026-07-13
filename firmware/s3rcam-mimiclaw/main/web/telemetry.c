@@ -9,6 +9,7 @@ static mimi_telemetry_t g_telem = {
     .motor_r    = 0,
     .claw_angle = 0,
     .tof_mm     = -1,
+    .chain_tof_mm = -1,
     .line       = { -1, -1, -1, -1 },
     .vbat_mv    = -1,
     .rssi       = 0,
@@ -69,6 +70,13 @@ void telemetry_set_msg_out(const char *msg) {
 void telemetry_set_tof(int mm) {
     if (xSemaphoreTake(g_telem.mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
         g_telem.tof_mm = mm;
+        xSemaphoreGive(g_telem.mutex);
+    }
+}
+
+void telemetry_set_chain_tof(int mm) {
+    if (xSemaphoreTake(g_telem.mutex, pdMS_TO_TICKS(50)) == pdTRUE) {
+        g_telem.chain_tof_mm = mm;
         xSemaphoreGive(g_telem.mutex);
     }
 }
@@ -146,6 +154,7 @@ int telemetry_to_json(char *buf, size_t len) {
             "\"motor_r\":%d,"
             "\"claw_angle\":%d,"
             "\"tof_mm\":%d,"
+            "\"chain_tof_mm\":%d,"
             "\"line\":[%d,%d,%d,%d],"
             "\"vbat_mv\":%d,"
             "\"rssi\":%d,"
@@ -159,6 +168,7 @@ int telemetry_to_json(char *buf, size_t len) {
             "}",
             g_telem.motor_l, g_telem.motor_r, g_telem.claw_angle,
             g_telem.tof_mm,
+            g_telem.chain_tof_mm,
             g_telem.line[0], g_telem.line[1], g_telem.line[2], g_telem.line[3],
             g_telem.vbat_mv,
             g_telem.rssi,    g_telem.heap_free,

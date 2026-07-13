@@ -79,6 +79,8 @@ static SemaphoreHandle_t s_bridge_mutex = NULL;
 #define BRIDGE_CMD_GET_TOF  0xFE  // VoiceS3R が Port B の VL53L0X を読んで返す
 #define BRIDGE_CMD_GET_LINE 0xFC  // VoiceS3R が 0x49 のラインセンサを読んで返す
 #define BRIDGE_CMD_GET_VBAT 0xF7  // VoiceS3R が INA226(0x40) を読んでバッテリー電圧mVを返す
+#define BRIDGE_CMD_GET_CHAIN_TOF 0xF3  // VoiceS3R が M5Stack Chain ToF(VL53L0C, UARTデイジーチェーン,
+                                        // Port B/Port Cどちらでも自動検出)を読んで返す(トライアル)
 
 #define SERVO_WATCHDOG_MS   3000
 
@@ -356,6 +358,69 @@ esp_err_t bridge_get_vbat(uint16_t *mv)
         }
     }
 vbat_done:
+    if (s_bridge_mutex) xSemaphoreGive(s_bridge_mutex);
+    return ret;
+}
+
+/* トライアル: VoiceS3R 経由で M5Stack Chain ToF(VL53L0C, UARTデイジーチェーン)を読む。
+ * CMD_GET_CHAIN_TOF(0xF3) を送信。VoiceS3R側は起動時に Port B/Port C いずれの
+ * Groveケーブル配線でも自動検出する(候補ピンスキャン)。
+ * 応答: AA 55 05 01 ACK F3 mm_H mm_L CRC 55 AA。0xFFFF=未検出/測距失敗。 */
+esp_err_t bridge_get_chain_tof(uint16_t *mm)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    if (!mm) return ESP_ERR_INVALID_ARG;
+
+    uint8_t pkt[9];
+    uint8_t idx = 0;
+    pkt[idx++] = 0xAA; pkt[idx++] = 0x55;
+    pkt[idx++] = 2;
+    pkt[idx++] = 0x01; pkt[idx++] = BRIDGE_CMD_GET_CHAIN_TOF;
+    pkt[idx++] = bridge_crc8(&pkt[3], 2);
+    pkt[idx++] = 0x55; pkt[idx++] = 0xAA;
+
+    if (s_bridge_mutex && xSemaphoreTake(s_bridge_mutex, pdMS_TO_TICKS(400)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    uart_flush_input(BRIDGE_UART_PORT);
+    uart_write_bytes(BRIDGE_UART_PORT, (const char *)pkt, idx);
+
+    enum { WAIT_H1, WAIT_H2, WAIT_LEN, WAIT_BODY, WAIT_CRC, WAIT_F1, WAIT_F2 } st = WAIT_H1;
+    uint8_t body[8] = {0};
+    uint8_t body_len = 0, body_idx = 0;
+    int64_t deadline_us = esp_timer_get_time() + 300000LL; /* 300ms: Chain UART往復込み */
+    esp_err_t ret = ESP_ERR_TIMEOUT;
+
+    while (esp_timer_get_time() < deadline_us) {
+        uint8_t b;
+        TickType_t remain = pdMS_TO_TICKS((deadline_us - esp_timer_get_time()) / 1000 + 1);
+        if (uart_read_bytes(BRIDGE_UART_PORT, &b, 1, remain) != 1) break;
+        switch (st) {
+        case WAIT_H1: if (b == 0xAA) st = WAIT_H2; break;
+        case WAIT_H2: st = (b == 0x55) ? WAIT_LEN : WAIT_H1; break;
+        case WAIT_LEN:
+            if (b == 0 || b > 8) { st = WAIT_H1; break; }
+            body_len = b; body_idx = 0; st = WAIT_BODY; break;
+        case WAIT_BODY:
+            body[body_idx++] = b;
+            if (body_idx >= body_len) st = WAIT_CRC;
+            break;
+        case WAIT_CRC:
+            if (bridge_crc8(body, body_len) != b) { st = WAIT_H1; break; }
+            st = WAIT_F1; break;
+        case WAIT_F1: st = (b == 0x55) ? WAIT_F2 : WAIT_H1; break;
+        case WAIT_F2:
+            if (b == 0xAA && body_len >= 5 &&
+                body[0] == 0x01 && body[1] == BRIDGE_ACK && body[2] == BRIDGE_CMD_GET_CHAIN_TOF) {
+                uint16_t raw = ((uint16_t)body[3] << 8) | body[4];
+                if (raw == 0xFFFF) ret = ESP_ERR_NOT_FOUND;
+                else { *mm = raw; ret = ESP_OK; }
+            } else {
+                ret = ESP_ERR_INVALID_RESPONSE;
+            }
+            goto chain_tof_done;
+        }
+    }
+chain_tof_done:
     if (s_bridge_mutex) xSemaphoreGive(s_bridge_mutex);
     return ret;
 }

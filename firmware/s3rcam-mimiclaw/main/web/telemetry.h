@@ -20,6 +20,7 @@ typedef struct {
     char  msg_in [TELEM_MSG_LEN];    // 最後に受け取ったTelegramメッセージ
     char  msg_out[TELEM_MSG_LEN];    // 最後に送ったTelegramメッセージ
     int   tof_mm;                      // ToF距離 mm  (-1 = 未計測)
+    int   chain_tof_mm;                // M5Stack Chain ToF距離 mm (トライアル, -1 = 未計測/未検出)
     int   line[4];                     // ライントレースセンサ4ch 生値 (-1 = 未取得)
     int   vbat_mv;                     // バッテリー電圧 mV (INA226)  (-1 = 未取得/非搭載)
     // IMU (MPU6886)
@@ -39,6 +40,7 @@ void telemetry_set_last_tool(const char *name);
 void telemetry_set_msg_in  (const char *msg);
 void telemetry_set_msg_out (const char *msg);
 void telemetry_set_tof     (int mm);
+void telemetry_set_chain_tof(int mm);
 void telemetry_set_line    (int c0, int c1, int c2, int c3);
 void telemetry_set_vbat    (int mv);
 void telemetry_set_imu     (float ax, float ay, float az,

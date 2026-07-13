@@ -56,6 +56,12 @@ esp_err_t bridge_get_line(uint8_t *buf4);
  * INA226非搭載(Motion Base v1.0)時は ESP_ERR_NOT_FOUND。 */
 esp_err_t bridge_get_vbat(uint16_t *mv);
 
+/* トライアル: VoiceS3R 経由で M5Stack Chain ToF(VL53L0C, UARTデイジーチェーン,
+ * https://www.switch-science.com/products/11001) の距離(mm)を読む。
+ * VoiceS3R側が起動時にPort B/Port Cどちらの配線でも自動検出する。
+ * 未検出/測距失敗時は ESP_ERR_NOT_FOUND。 */
+esp_err_t bridge_get_chain_tof(uint16_t *mm);
+
 /* B-2: VoiceS3R に定型WAVフレーズを発話させる (CMD_SPEAK 0xF6)。
  * phrase_id: 0=こんにちは(テスト用) 1=ガード停止発話（通常はVoiceS3R側が自動再生） */
 esp_err_t bridge_speak(uint8_t phrase_id);

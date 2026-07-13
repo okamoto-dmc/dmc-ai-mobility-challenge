@@ -22,6 +22,9 @@ esp_err_t tool_read_sensors_execute(const char *input_json, char *output, size_t
     uint16_t vbat_mv = 0;
     esp_err_t vbat_err = bridge_get_vbat(&vbat_mv);
 
+    uint16_t chain_tof_mm = 0;
+    esp_err_t chain_tof_err = bridge_get_chain_tof(&chain_tof_mm);
+
     imu_data_t imu = {0};
     bool imu_ok = imu_mpu6886_is_ready() && (imu_mpu6886_read(&imu) == ESP_OK);
 
@@ -43,6 +46,12 @@ esp_err_t tool_read_sensors_execute(const char *input_json, char *output, size_t
         cJSON_AddNumberToObject(root, "vbat_mv", vbat_mv);
     } else {
         cJSON_AddNullToObject(root, "vbat_mv");
+    }
+
+    if (chain_tof_err == ESP_OK) {
+        cJSON_AddNumberToObject(root, "chain_tof_mm", chain_tof_mm);
+    } else {
+        cJSON_AddNullToObject(root, "chain_tof_mm");
     }
 
     cJSON *imu_obj = cJSON_CreateObject();

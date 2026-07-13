@@ -196,6 +196,7 @@ static const char DASHBOARD_HTML[] =
 "<div class='row'><span>Motor</span><span class='val' id='motor'>--</span></div>"
 "<div class='row'><span>Claw</span><span class='val' id='claw'>--</span></div>"
 "<div class='row'><span>ToF</span><span class='val' id='tof'>--</span></div>"
+"<div class='row'><span>Chain ToF (トライアル)</span><span class='val' id='chain_tof'>--</span></div>"
 "<div class='row'><span>ax</span><span class='val' id='ax'>--</span></div>"
 "<div class='row'><span>ay</span><span class='val' id='ay'>--</span></div>"
 "<div class='row'><span>az</span><span class='val' id='az'>--</span></div>"
@@ -309,7 +310,7 @@ static const char DASHBOARD_HTML[] =
 "    if(recRows.length>1)dlBlob(new Blob([recRows.join('\\n')],{type:'text/csv'}),'sensorlog_'+ts2()+'.csv');"
 "    stopVideo();"
 "  }else{"
-"    recOn=true;recRows=['t_ms,motor_l,motor_r,claw,tof_mm,vbat_mv,H1,H2,H3,H4,lineoff,cam_fps,rssi,ax,ay,az,gx,gy,gz,linefollow,pvs'];"
+"    recOn=true;recRows=['t_ms,motor_l,motor_r,claw,tof_mm,chain_tof_mm,vbat_mv,H1,H2,H3,H4,lineoff,cam_fps,rssi,ax,ay,az,gx,gy,gz,linefollow,pvs'];"
 "    if(camOn)startVideo();"
 "  }"
 "  var b=document.getElementById('rec-btn'),s=document.getElementById('rec-stat');"
@@ -320,7 +321,7 @@ static const char DASHBOARD_HTML[] =
 "  var L=d.line||[-1,-1,-1,-1];var off='';"
 "  if(L[0]>=0){var H=[L[3],L[2],L[1],L[0]],pos=[-3,-1,1,3],sw=0,sp=0;"
 "    for(var i=0;i<4;i++){var w=Math.max(0,100-H[i]);sw+=w;sp+=w*pos[i];}off=sw>30?(-sp/sw).toFixed(2):'';}"
-"  var r=[Date.now()-recT0,d.motor_l,d.motor_r,d.claw_angle,d.tof_mm,d.vbat_mv,"
+"  var r=[Date.now()-recT0,d.motor_l,d.motor_r,d.claw_angle,d.tof_mm,d.chain_tof_mm,d.vbat_mv,"
 "    L[3],L[2],L[1],L[0],off,(d.cam_fps!=null?d.cam_fps.toFixed(1):''),d.rssi,"
 "    (d.ax!=null?d.ax.toFixed(3):''),(d.ay!=null?d.ay.toFixed(3):''),(d.az!=null?d.az.toFixed(3):''),"
 "    (d.gx!=null?d.gx.toFixed(1):''),(d.gy!=null?d.gy.toFixed(1):''),(d.gz!=null?d.gz.toFixed(1):''),"
@@ -340,6 +341,7 @@ static const char DASHBOARD_HTML[] =
 "    set('motor','L:'+d.motor_l+' R:'+d.motor_r);"
 "    set('claw',d.claw_angle+'°');"
 "    set('tof',d.tof_mm>=0?d.tof_mm+'mm':'---');"
+"    set('chain_tof',d.chain_tof_mm>=0?d.chain_tof_mm+'mm':'---');"
 /* ライン4ch: d.line=[ch0,ch1,ch2,ch3]=[H4,H3,H2,H1] → H1-H4(左→右)に並べ替え。
  * 黒線=低値(10-15)/白=高値(100-110)。darkness=max(0,100-val)を重みに加重重心でライン位置を求め、
  * 符号反転して「ロボットの横ずれ」にする。
