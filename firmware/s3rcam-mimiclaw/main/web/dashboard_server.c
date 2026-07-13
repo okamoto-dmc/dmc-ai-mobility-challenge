@@ -196,7 +196,6 @@ static const char DASHBOARD_HTML[] =
 "<div class='row'><span>Motor</span><span class='val' id='motor'>--</span></div>"
 "<div class='row'><span>Claw</span><span class='val' id='claw'>--</span></div>"
 "<div class='row'><span>ToF</span><span class='val' id='tof'>--</span></div>"
-"<div class='row'><span>Chain ToF (トライアル)</span><span class='val' id='chain_tof'>--</span></div>"
 "<div class='row'><span>ax</span><span class='val' id='ax'>--</span></div>"
 "<div class='row'><span>ay</span><span class='val' id='ay'>--</span></div>"
 "<div class='row'><span>az</span><span class='val' id='az'>--</span></div>"
@@ -341,7 +340,6 @@ static const char DASHBOARD_HTML[] =
 "    set('motor','L:'+d.motor_l+' R:'+d.motor_r);"
 "    set('claw',d.claw_angle+'°');"
 "    set('tof',d.tof_mm>=0?d.tof_mm+'mm':'---');"
-"    set('chain_tof',d.chain_tof_mm>=0?d.chain_tof_mm+'mm':'---');"
 /* ライン4ch: d.line=[ch0,ch1,ch2,ch3]=[H4,H3,H2,H1] → H1-H4(左→右)に並べ替え。
  * 黒線=低値(10-15)/白=高値(100-110)。darkness=max(0,100-val)を重みに加重重心でライン位置を求め、
  * 符号反転して「ロボットの横ずれ」にする。
