@@ -76,7 +76,7 @@ static uint16_t s_guardDMinMm  = TOF_GUARD_D_MIN_DEFAULT_MM;
 static const uint8_t TOF_CANDIDATES[][2] = {
     {7,8},{8,7},{5,6},{6,5},{3,4},{4,3}
 };
-static const int TOF_NUM_CANDIDATES = 6;
+static const int TOF_NUM_CANDIDATES = sizeof(TOF_CANDIDATES) / sizeof(TOF_CANDIDATES[0]);
 
 VL53L0X tof;
 bool    tofAvailable = false;
@@ -89,13 +89,28 @@ uint8_t line_sda = 0, line_scl = 0;
 static const uint8_t LINE_CANDIDATES[][2] = {
     {6,5},{5,6},{38,39},{39,38},{7,8},{8,7},{8,9},{9,8},{13,15},{15,13}
 };
-static const int LINE_NUM_CANDIDATES = 10;
+static const int LINE_NUM_CANDIDATES = sizeof(LINE_CANDIDATES) / sizeof(LINE_CANDIDATES[0]);
 
 // ===== トライアル: M5Stack Chain ToF (VL53L0C, UARTデイジーチェーン, https://www.switch-science.com/products/11001) =====
 // Motion Base Port B / Port C のどちらのGroveケーブルに挿しても動くよう、
 // 既存のTOF_CANDIDATES/LINE_CANDIDATESと同じ実績ピンプールを起動時にスキャンする
 // (I2Cのアドレス自動判定と同じ考え方。UARTなのでGET_DEVICE_TYPE照会で応答有無を見る)。
 // 既にToF(I2C)/ラインセンサが確定使用中のピンとは重複させない。
+//
+// ⚠️【動作確認結果・重要】Port Cでは動作しないことを実機で確認済み(2026-07-14)。
+//   - Port B (G7/G8) : Chain ToF 動作OK（本ファイルの標準対応範囲）
+//   - Port C (G6/G5) : Chain ToF 応答なし(isDeviceConnected()が常にfalse)。
+//     ただし同じPort C(G6/G5)でVL53L0X(I2C)・ラインセンサ(I2C)は正常動作することを
+//     別途確認済みのため、ピンの特定間違いではない。GPIO33-37(PSRAM予約領域、
+//     使用禁止)を除く安全な追加候補(G10-G21, G40-G48, 既知ピンとの交差組合せ)
+//     計38通りを含め総当たりスキャンしたが検出できず、配線の抜き差し・再接続を
+//     複数回行っても再現性をもって検出できなかった。VoiceS3R(Atom EchoS3R)は
+//     公式には単一Groveポート(PORT.CUSTOM, G1/G2)のみを持つ市販品であり、
+//     Motion Base Port B/C への配線は本プロジェクト固有の手配線(Ext.Pinヘッダ経由)
+//     のため、Port C側の配線・個体差が原因と推測されるが、M5Stack公式の配線図等は
+//     存在せず、これ以上のソフトウェア的な原因特定・対応は困難と判断した。
+//   → 現状はPort BのみでChain ToFトライアルをサポートする。Port Cを使いたい場合は
+//     配線のやり直し(導通確認・再はんだ付け等)を検討すること。
 Chain chainBus;
 HardwareSerial ChainUART(2);
 bool    chainTofAvailable = false;
@@ -103,7 +118,9 @@ uint8_t chain_rx = 0, chain_tx = 0;
 static const uint8_t CHAIN_CANDIDATES[][2] = {
     {6,5},{5,6},{7,8},{8,7},{8,9},{9,8},{13,15},{15,13},{3,4},{4,3},{38,39},{39,38}
 };
-static const int CHAIN_NUM_CANDIDATES = 12;
+// ⚠️GPIO33-37はこのチップ(N8R8, オクタルPSRAM内蔵)ではPSRAM用に予約済みのため
+//   絶対に候補に含めないこと(誤検出＋PSRAM破損リスクが実機で確認された)。
+static const int CHAIN_NUM_CANDIDATES = sizeof(CHAIN_CANDIDATES) / sizeof(CHAIN_CANDIDATES[0]);
 
 HardwareSerial BridgeSerial(1);
 unsigned long lastCmdMillis = 0;
