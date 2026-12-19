@@ -18,7 +18,8 @@ esp_err_t llm_proxy_init(void);
 esp_err_t llm_set_api_key(const char *api_key);
 
 /**
- * Save the LLM provider to NVS. (e.g. "anthropic", "openai")
+ * Save the LLM provider to NVS. Only "anthropic" is supported (returns
+ * ESP_ERR_NOT_SUPPORTED otherwise, unless built with MIMI_ENABLE_OPENAI=1).
  */
 esp_err_t llm_set_provider(const char *provider);
 

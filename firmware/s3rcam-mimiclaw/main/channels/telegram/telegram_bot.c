@@ -1,4 +1,5 @@
 #include "telegram_bot.h"
+#include "telegram_owner.h"
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 #include "proxy/http_proxy.h"
@@ -12,6 +13,8 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "nvs.h"
 #include "cJSON.h"
 #include "mbedtls/base64.h"
@@ -27,12 +30,23 @@ static int64_t s_last_saved_offset = -1;
 static int64_t s_last_offset_save_us = 0;
 
 #define TG_OFFSET_NVS_KEY            "update_offset"
+#define TG_OWNER_NVS_KEY             "owner_chat"   /* owner's chat id (string) */
+#define TG_TOKHASH_NVS_KEY           "tok_hash"     /* FNV-1a of the token the owner/offset belong to */
 #define TG_DEDUP_CACHE_SIZE          64
 #define TG_OFFSET_SAVE_INTERVAL_US   (5LL * 1000 * 1000)
 #define TG_OFFSET_SAVE_STEP          10
 
 static uint64_t s_seen_msg_keys[TG_DEDUP_CACHE_SIZE] = {0};
 static size_t s_seen_msg_idx = 0;
+
+/* Owner binding: only the chat that claimed the bot with /start is served. */
+static tg_owner_state_t s_owner_state;
+static SemaphoreHandle_t s_owner_lock = NULL;
+/* Telegram keeps unread messages for up to 24h. While there is no owner, the
+ * first poll after boot / token change only drains that backlog, so a stranger's
+ * old /start (sent before the real owner set up the robot) cannot claim it. */
+static volatile bool s_backlog_checked = false;
+static bool s_draining = false;
 
 /* HTTP response accumulator */
 typedef struct {
@@ -74,6 +88,57 @@ static void seen_msg_insert(uint64_t key)
 {
     s_seen_msg_keys[s_seen_msg_idx] = key;
     s_seen_msg_idx = (s_seen_msg_idx + 1) % TG_DEDUP_CACHE_SIZE;
+}
+
+/* ── Owner persistence ─────────────────────────────────────────── */
+
+static void owner_lock(void)
+{
+    if (s_owner_lock) xSemaphoreTake(s_owner_lock, portMAX_DELAY);
+}
+
+static void owner_unlock(void)
+{
+    if (s_owner_lock) xSemaphoreGive(s_owner_lock);
+}
+
+static void owner_save_nvs(const char *chat_id)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs) != ESP_OK) {
+        ESP_LOGE(TAG, "Cannot open NVS to save Telegram owner");
+        return;
+    }
+    if (chat_id && chat_id[0]) {
+        nvs_set_str(nvs, TG_OWNER_NVS_KEY, chat_id);
+    } else {
+        nvs_erase_key(nvs, TG_OWNER_NVS_KEY);
+    }
+    nvs_set_u64(nvs, TG_TOKHASH_NVS_KEY, fnv1a64(s_bot_token));
+    nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+/* Called when the bot token differs from the one the stored owner/offset
+ * belong to: a new bot starts unclaimed, and update offsets are per bot. */
+static void owner_forget_for_new_token(void)
+{
+    owner_lock();
+    tg_owner_state_init(&s_owner_state, NULL);
+    owner_unlock();
+
+    s_update_offset = 0;
+    s_last_saved_offset = -1;
+    s_backlog_checked = false;
+
+    nvs_handle_t nvs;
+    if (nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs) == ESP_OK) {
+        nvs_erase_key(nvs, TG_OWNER_NVS_KEY);
+        nvs_erase_key(nvs, TG_OFFSET_NVS_KEY);
+        nvs_set_u64(nvs, TG_TOKHASH_NVS_KEY, fnv1a64(s_bot_token));
+        nvs_commit(nvs);
+        nvs_close(nvs);
+    }
 }
 
 static void save_update_offset_if_needed(bool force)
@@ -508,22 +573,25 @@ static void try_attach_photo(cJSON *photo_arr, mimi_msg_t *msg)
     ESP_LOGI(TAG, "Photo attached to message (base64 %d bytes)", (int)strlen(b64));
 }
 
-static void process_updates(const char *json_str)
+/* Returns the number of updates in the response, or -1 if it was not a
+ * valid getUpdates result. */
+static int process_updates(const char *json_str)
 {
     cJSON *root = cJSON_Parse(json_str);
-    if (!root) return;
+    if (!root) return -1;
 
     cJSON *ok = cJSON_GetObjectItem(root, "ok");
     if (!cJSON_IsTrue(ok)) {
         cJSON_Delete(root);
-        return;
+        return -1;
     }
 
     cJSON *result = cJSON_GetObjectItem(root, "result");
     if (!cJSON_IsArray(result)) {
         cJSON_Delete(root);
-        return;
+        return -1;
     }
+    int n_updates = cJSON_GetArraySize(result);
 
     cJSON *update;
     cJSON_ArrayForEach(update, result) {
@@ -591,6 +659,63 @@ static void process_updates(const char *json_str)
                               : (has_caption ? caption->valuestring
                                  : "[画像]");
 
+        /* Owner binding: decide before downloading photos or calling the LLM,
+         * so strangers cannot spend the owner's API credits. */
+        cJSON *chat_type = cJSON_GetObjectItem(chat, "type");
+        const char *chat_type_str = cJSON_IsString(chat_type) ? chat_type->valuestring : NULL;
+
+        if (s_draining) {
+            /* Sent before this boot while nobody owned the robot: never claim. */
+            if (has_text && tg_owner_is_start_cmd(text->valuestring) &&
+                chat_type_str && strcmp(chat_type_str, "private") == 0) {
+                ESP_LOGW(TAG, "Backlog /start from chat %s not used for owner registration", chat_id_str);
+                telegram_send_message(chat_id_str,
+                    "ロボットの起動前に届いたメッセージなので、まだ登録していません。"
+                    "もう一度 /start を送ってください。");
+            } else {
+                ESP_LOGW(TAG, "Dropping backlog message from chat %s (no owner yet)", chat_id_str);
+            }
+            continue;
+        }
+        owner_lock();
+        tg_owner_action_t action = tg_owner_decide(&s_owner_state, chat_id_str, chat_type_str,
+                                                   has_text ? text->valuestring
+                                                   : (has_caption ? caption->valuestring : NULL));
+        owner_unlock();
+
+        if (action == TG_OWNER_CLAIMED) {
+            owner_save_nvs(chat_id_str);
+            ESP_LOGW(TAG, "Telegram owner registered: chat %s", chat_id_str);
+            telegram_send_message(chat_id_str,
+                "✅ 登録しました。このロボットは、これからはこのチャットのメッセージだけに応答します。\n"
+                "持ち主を変えるときは、シリアルで `tg_owner_reset` を実行するか、"
+                "設定ページの「Telegramの持ち主をリセット」を使ってください。");
+            continue;
+        }
+        if (action == TG_OWNER_NEED_START) {
+            ESP_LOGW(TAG, "No owner yet; chat %s sent a message without /start", chat_id_str);
+            telegram_send_message(chat_id_str,
+                "まだ持ち主が登録されていません。/start を送ると、このチャットを持ち主として登録します。");
+            continue;
+        }
+        if (action == TG_OWNER_NOT_PRIVATE) {
+            ESP_LOGW(TAG, "Ignoring /start from non-private chat %s (%s)",
+                     chat_id_str, chat_type_str ? chat_type_str : "?");
+            telegram_send_message(chat_id_str,
+                "持ち主の登録は、ボットとの1対1のチャットで /start を送ってください（グループでは登録できません）。");
+            continue;
+        }
+        if (action == TG_OWNER_REFUSE) {
+            ESP_LOGW(TAG, "Refusing chat %s (not the owner)", chat_id_str);
+            telegram_send_message(chat_id_str,
+                "ごめんなさい、このロボットは持ち主専用です。ほかの人のメッセージには応答しません。");
+            continue;
+        }
+        if (action == TG_OWNER_IGNORE) {
+            ESP_LOGW(TAG, "Dropping message from non-owner chat %s", chat_id_str);
+            continue;
+        }
+
         ESP_LOGI(TAG, "Message update_id=%" PRId64 " message_id=%d from chat %s%s: %.40s...",
                  uid, msg_id_val, chat_id_str,
                  has_photo ? " [+photo]" : "",
@@ -617,6 +742,45 @@ static void process_updates(const char *json_str)
     }
 
     cJSON_Delete(root);
+    return n_updates;
+}
+
+/* One getUpdates round trip. Returns false on a transport/API error. */
+static bool telegram_poll_once(void)
+{
+    /* No owner yet and the backlog not checked: fetch it with timeout=0
+     * (only what is already waiting) and drain it. */
+    bool drain = false;
+    if (!s_backlog_checked) {
+        char owner[TG_OWNER_ID_MAX];
+        drain = !telegram_get_owner(owner, sizeof(owner));
+        if (!drain) s_backlog_checked = true;
+    }
+
+    char params[128];
+    snprintf(params, sizeof(params),
+             "getUpdates?offset=%" PRId64 "&timeout=%d",
+             s_update_offset, drain ? 0 : MIMI_TG_POLL_TIMEOUT_S);
+
+    char *resp = tg_api_call(params, NULL);
+    if (!resp) return false;
+
+    s_draining = drain;
+    int n = process_updates(resp);
+    s_draining = false;
+    free(resp);
+    if (n < 0) return false;
+
+    if (drain) {
+        save_update_offset_if_needed(true);
+        /* getUpdates returns at most 100 updates: a full page means more
+         * may be waiting, so drain again on the next round. */
+        if (n < 100) {
+            s_backlog_checked = true;
+            ESP_LOGI(TAG, "Telegram backlog checked; waiting for the owner's /start");
+        }
+    }
+    return true;
 }
 
 static void telegram_poll_task(void *arg)
@@ -630,16 +794,7 @@ static void telegram_poll_task(void *arg)
             continue;
         }
 
-        char params[128];
-        snprintf(params, sizeof(params),
-                 "getUpdates?offset=%" PRId64 "&timeout=%d",
-                 s_update_offset, MIMI_TG_POLL_TIMEOUT_S);
-
-        char *resp = tg_api_call(params, NULL);
-        if (resp) {
-            process_updates(resp);
-            free(resp);
-        } else {
+        if (!telegram_poll_once()) {
             /* Back off on error */
             vTaskDelay(pdMS_TO_TICKS(3000));
         }
@@ -650,6 +805,9 @@ static void telegram_poll_task(void *arg)
 
 esp_err_t telegram_bot_init(void)
 {
+    uint64_t stored_tok_hash = 0;
+    bool have_tok_hash = false;
+
     /* NVS overrides take highest priority (set via CLI) */
     nvs_handle_t nvs;
     if (nvs_open(MIMI_NVS_TG, NVS_READONLY, &nvs) == ESP_OK) {
@@ -665,7 +823,35 @@ esp_err_t telegram_bot_init(void)
             s_last_saved_offset = offset;
             ESP_LOGI(TAG, "Loaded Telegram update offset: %" PRId64, s_update_offset);
         }
+
+        char owner[TG_OWNER_ID_MAX] = {0};
+        len = sizeof(owner);
+        if (nvs_get_str(nvs, TG_OWNER_NVS_KEY, owner, &len) == ESP_OK && owner[0]) {
+            tg_owner_state_init(&s_owner_state, owner);
+        }
+        if (nvs_get_u64(nvs, TG_TOKHASH_NVS_KEY, &stored_tok_hash) == ESP_OK) {
+            have_tok_hash = true;
+        }
         nvs_close(nvs);
+    }
+
+    if (!s_owner_lock) {
+        s_owner_lock = xSemaphoreCreateMutex();
+    }
+
+    /* A different bot token means a different bot: forget the old owner and
+     * the old bot's update offset. */
+    if (s_bot_token[0] && (!have_tok_hash || stored_tok_hash != fnv1a64(s_bot_token))) {
+        if (s_owner_state.owner[0] || s_update_offset > 0) {
+            ESP_LOGW(TAG, "Bot token changed: clearing Telegram owner and update offset");
+        }
+        owner_forget_for_new_token();
+    }
+
+    if (s_owner_state.owner[0]) {
+        ESP_LOGI(TAG, "Telegram owner: chat %s (others are refused)", s_owner_state.owner);
+    } else if (s_bot_token[0]) {
+        ESP_LOGW(TAG, "Telegram owner not registered yet: the first private chat that sends /start becomes the owner");
     }
 
     /* s_bot_token is already initialized from MIMI_SECRET_TG_TOKEN as fallback */
@@ -889,6 +1075,7 @@ esp_err_t telegram_send_photo(const char *chat_id,
 
 esp_err_t telegram_set_token(const char *token)
 {
+    bool changed = strcmp(token, s_bot_token) != 0;
     nvs_handle_t nvs;
     ESP_ERROR_CHECK(nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs));
     ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_TG_TOKEN, token));
@@ -897,5 +1084,48 @@ esp_err_t telegram_set_token(const char *token)
 
     strncpy(s_bot_token, token, sizeof(s_bot_token) - 1);
     ESP_LOGI(TAG, "Telegram bot token saved");
+    if (changed) {
+        ESP_LOGW(TAG, "New bot token: Telegram owner cleared, send /start to register");
+        owner_forget_for_new_token();
+    }
     return ESP_OK;
+}
+
+esp_err_t telegram_owner_reset(void)
+{
+    owner_lock();
+    tg_owner_state_init(&s_owner_state, NULL);
+    owner_unlock();
+
+    nvs_handle_t nvs;
+    esp_err_t err = nvs_open(MIMI_NVS_TG, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_erase_key(nvs, TG_OWNER_NVS_KEY);
+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    nvs_commit(nvs);
+    nvs_close(nvs);
+    ESP_LOGW(TAG, "Telegram owner reset: the next private chat that sends /start becomes the owner");
+    return err;
+}
+
+bool telegram_get_owner(char *buf, size_t buf_len)
+{
+    if (!buf || buf_len == 0) return false;
+    char owner[TG_OWNER_ID_MAX] = {0};
+    if (s_owner_lock) {
+        owner_lock();
+        strncpy(owner, s_owner_state.owner, sizeof(owner) - 1);
+        owner_unlock();
+    } else {
+        /* Before telegram_bot_init() (e.g. onboarding portal): read NVS. */
+        nvs_handle_t nvs;
+        if (nvs_open(MIMI_NVS_TG, NVS_READONLY, &nvs) == ESP_OK) {
+            size_t len = sizeof(owner);
+            if (nvs_get_str(nvs, TG_OWNER_NVS_KEY, owner, &len) != ESP_OK) owner[0] = '\0';
+            nvs_close(nvs);
+        }
+    }
+    strncpy(buf, owner, buf_len - 1);
+    buf[buf_len - 1] = '\0';
+    return owner[0] != '\0';
 }

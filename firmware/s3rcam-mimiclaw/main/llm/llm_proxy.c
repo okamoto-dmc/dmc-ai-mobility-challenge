@@ -184,7 +184,20 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
 
 static bool provider_is_openai(void)
 {
+#if MIMI_ENABLE_OPENAI
     return strcmp(s_provider, "openai") == 0;
+#else
+    return false;
+#endif
+}
+
+static bool provider_is_supported(const char *provider)
+{
+    if (strcmp(provider, "anthropic") == 0) return true;
+#if MIMI_ENABLE_OPENAI
+    if (strcmp(provider, "openai") == 0) return true;
+#endif
+    return false;
 }
 
 static const char *llm_api_url(void)
@@ -236,6 +249,11 @@ esp_err_t llm_proxy_init(void)
             safe_copy(s_provider, sizeof(s_provider), provider_tmp);
         }
         nvs_close(nvs);
+    }
+
+    if (!provider_is_supported(s_provider)) {
+        ESP_LOGW(TAG, "Provider '%s' is not supported by this firmware, using anthropic", s_provider);
+        safe_copy(s_provider, sizeof(s_provider), "anthropic");
     }
 
     if (s_api_key[0]) {
@@ -803,6 +821,10 @@ esp_err_t llm_set_model(const char *model)
 
 esp_err_t llm_set_provider(const char *provider)
 {
+    if (!provider || !provider_is_supported(provider)) {
+        ESP_LOGW(TAG, "Provider '%s' is not supported (only anthropic)", provider ? provider : "");
+        return ESP_ERR_NOT_SUPPORTED;
+    }
     nvs_handle_t nvs;
     ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
     ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_PROVIDER, provider));

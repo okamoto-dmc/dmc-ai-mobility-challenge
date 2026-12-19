@@ -90,8 +90,12 @@
 #define MIMI_LLM_PROVIDER_DEFAULT    "anthropic"
 #define MIMI_LLM_MAX_TOKENS          4096
 #define MIMI_LLM_API_URL             "https://api.anthropic.com/v1/messages"
-// #define MIMI_OPENAI_API_URL          "https://api.openai.com/v1/chat/completions"
-#define MIMI_OPENAI_API_URL  "http://192.168.11.51:11434/v1/chat/completions"
+#define MIMI_OPENAI_API_URL          "https://api.openai.com/v1/chat/completions"
+/* OpenAI provider is disabled: its message conversion drops images, so
+ * scan_area / camera vision cannot work. Only "anthropic" is accepted. */
+#ifndef MIMI_ENABLE_OPENAI
+#define MIMI_ENABLE_OPENAI           0
+#endif
 #define MIMI_LLM_API_VERSION         "2023-06-01"
 #define MIMI_LLM_STREAM_BUF_SIZE     (32 * 1024)
 #define MIMI_LLM_LOG_VERBOSE_PAYLOAD 0

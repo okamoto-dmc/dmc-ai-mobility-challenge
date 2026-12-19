@@ -153,6 +153,29 @@ static int cmd_set_tg_token(int argc, char **argv)
     return 0;
 }
 
+/* --- tg_owner / tg_owner_reset commands --- */
+static int cmd_tg_owner(int argc, char **argv)
+{
+    char owner[32];
+    if (telegram_get_owner(owner, sizeof(owner))) {
+        printf("Telegram owner: chat %s (other chats are refused)\n", owner);
+    } else {
+        printf("Telegram owner: not registered. The first private chat that sends /start becomes the owner.\n");
+    }
+    return 0;
+}
+
+static int cmd_tg_owner_reset(int argc, char **argv)
+{
+    esp_err_t err = telegram_owner_reset();
+    if (err != ESP_OK) {
+        printf("Failed to reset Telegram owner: %s\n", esp_err_to_name(err));
+        return 1;
+    }
+    printf("Telegram owner cleared. Send /start to the bot from the new owner's chat.\n");
+    return 0;
+}
+
 /* --- set_feishu_creds command --- */
 static struct {
     struct arg_str *app_id;
@@ -243,7 +266,10 @@ static int cmd_set_model_provider(int argc, char **argv)
         arg_print_errors(stderr, provider_args.end, argv[0]);
         return 1;
     }
-    llm_set_provider(provider_args.provider->sval[0]);
+    if (llm_set_provider(provider_args.provider->sval[0]) != ESP_OK) {
+        printf("Unsupported provider. This firmware supports: anthropic\n");
+        return 1;
+    }
     printf("Model provider set.\n");
     return 0;
 }
@@ -637,6 +663,11 @@ static int cmd_config_show(int argc, char **argv)
     print_config("WiFi SSID",  MIMI_NVS_WIFI,   MIMI_NVS_KEY_SSID,     MIMI_SECRET_WIFI_SSID,  false);
     print_config("WiFi Pass",  MIMI_NVS_WIFI,   MIMI_NVS_KEY_PASS,     MIMI_SECRET_WIFI_PASS,  true);
     print_config("TG Token",   MIMI_NVS_TG,     MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN,   true);
+    {
+        char owner[32];
+        bool has_owner = telegram_get_owner(owner, sizeof(owner));
+        printf("  %-14s: %s\n", "TG Owner", has_owner ? owner : "(not registered: first /start claims)");
+    }
     print_config("API Key",    MIMI_NVS_LLM,    MIMI_NVS_KEY_API_KEY,  MIMI_SECRET_API_KEY,    true);
     print_config("Model",      MIMI_NVS_LLM,    MIMI_NVS_KEY_MODEL,    MIMI_SECRET_MODEL,      false);
     print_config("Provider",   MIMI_NVS_LLM,    MIMI_NVS_KEY_PROVIDER, MIMI_SECRET_MODEL_PROVIDER, false);
@@ -1025,6 +1056,20 @@ esp_err_t serial_cli_init(void)
     };
     esp_console_cmd_register(&tg_token_cmd);
 
+    /* tg_owner / tg_owner_reset */
+    esp_console_cmd_t tg_owner_cmd = {
+        .command = "tg_owner",
+        .help = "Show the Telegram owner chat (the only chat the bot answers)",
+        .func = &cmd_tg_owner,
+    };
+    esp_console_cmd_register(&tg_owner_cmd);
+    esp_console_cmd_t tg_owner_reset_cmd = {
+        .command = "tg_owner_reset",
+        .help = "Forget the Telegram owner; the next private chat that sends /start becomes the owner",
+        .func = &cmd_tg_owner_reset,
+    };
+    esp_console_cmd_register(&tg_owner_reset_cmd);
+
     /* set_feishu_creds */
     feishu_creds_args.app_id = arg_str1(NULL, NULL, "<app_id>", "Feishu App ID");
     feishu_creds_args.app_secret = arg_str1(NULL, NULL, "<app_secret>", "Feishu App Secret");
@@ -1072,7 +1117,7 @@ esp_err_t serial_cli_init(void)
     esp_console_cmd_register(&model_cmd);
 
     /* set_model_provider */
-    provider_args.provider = arg_str1(NULL, NULL, "<provider>", "Model provider (anthropic|openai)");
+    provider_args.provider = arg_str1(NULL, NULL, "<provider>", "Model provider (anthropic)");
     provider_args.end = arg_end(1);
     esp_console_cmd_t provider_cmd = {
         .command = "set_model_provider",

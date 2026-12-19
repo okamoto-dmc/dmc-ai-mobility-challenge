@@ -1,6 +1,7 @@
 #pragma once
 
 #include "esp_err.h"
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -38,3 +39,14 @@ esp_err_t telegram_send_photo(const char *chat_id,
                               const uint8_t *jpeg_buf, size_t jpeg_len,
                               const char *caption);
 
+
+/**
+ * Forget the Telegram owner (NVS + memory). The next private chat that sends
+ * /start becomes the new owner.
+ */
+esp_err_t telegram_owner_reset(void);
+
+/**
+ * Copy the owner's chat id into buf. Returns false (buf = "") if unclaimed.
+ */
+bool telegram_get_owner(char *buf, size_t buf_len);

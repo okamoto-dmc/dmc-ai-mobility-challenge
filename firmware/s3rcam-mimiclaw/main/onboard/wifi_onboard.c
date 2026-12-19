@@ -2,6 +2,7 @@
 #include "onboard_html.h"
 #include "mimi_config.h"
 #include "wifi/wifi_manager.h"
+#include "channels/telegram/telegram_bot.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -221,6 +222,10 @@ static esp_err_t http_get_config(httpd_req_t *req)
     json_add_effective_config(root, "model", MIMI_NVS_LLM, MIMI_NVS_KEY_MODEL, MIMI_SECRET_MODEL);
     json_add_effective_config(root, "provider", MIMI_NVS_LLM, MIMI_NVS_KEY_PROVIDER, MIMI_SECRET_MODEL_PROVIDER);
     json_add_effective_config(root, "tg_token", MIMI_NVS_TG, MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN);
+    {
+        char owner[32];
+        cJSON_AddBoolToObject(root, "tg_owner", telegram_get_owner(owner, sizeof(owner)));
+    }
     json_add_effective_config(root, "feishu_app_id", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID, MIMI_SECRET_FEISHU_APP_ID);
     json_add_effective_config(root, "feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET, MIMI_SECRET_FEISHU_APP_SECRET);
     json_add_effective_config(root, "proxy_host", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_HOST, MIMI_SECRET_PROXY_HOST);
@@ -342,10 +347,22 @@ static esp_err_t http_post_save(httpd_req_t *req)
     /* LLM */
     nvs_sync_field(root, "api_key",  MIMI_NVS_LLM,    MIMI_NVS_KEY_API_KEY);
     nvs_sync_field(root, "model",    MIMI_NVS_LLM,    MIMI_NVS_KEY_MODEL);
-    nvs_sync_field(root, "provider", MIMI_NVS_LLM,    MIMI_NVS_KEY_PROVIDER);
+    /* Only Anthropic is supported (the OpenAI path has no vision support).
+     * Saving the page also migrates a stale "openai" setting back. */
+    {
+        nvs_handle_t nvs;
+        if (nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs) == ESP_OK) {
+            nvs_set_str(nvs, MIMI_NVS_KEY_PROVIDER, "anthropic");
+            nvs_commit(nvs);
+            nvs_close(nvs);
+        }
+    }
 
     /* Telegram */
     nvs_sync_field(root, "tg_token", MIMI_NVS_TG,     MIMI_NVS_KEY_TG_TOKEN);
+    if (cJSON_IsTrue(cJSON_GetObjectItem(root, "tg_owner_reset"))) {
+        telegram_owner_reset();
+    }
 
     /* Feishu */
     nvs_sync_field(root, "feishu_app_id",     MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID);

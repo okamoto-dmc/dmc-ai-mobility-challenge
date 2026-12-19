@@ -4,6 +4,7 @@ idf_component_register(
         "bus/message_bus.c"
         "wifi/wifi_manager.c"
         "channels/telegram/telegram_bot.c"
+        "channels/telegram/telegram_owner.c"
         "channels/feishu/feishu_bot.c"
         "llm/llm_proxy.c"
         "agent/agent_loop.c"
