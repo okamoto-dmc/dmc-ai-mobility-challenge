@@ -36,6 +36,12 @@ bool wifi_manager_is_connected(void);
 const char *wifi_manager_get_ip(void);
 
 /**
+ * ロボットの名前 "MimiClaw-XXXX"（設定用WiFiの名前と同じ。MACの下2バイト）。
+ * 同じWiFiで複数台を動かすとき、どのロボットかを見分けるために使う。
+ */
+const char *wifi_manager_get_robot_name(void);
+
+/**
  * Save WiFi credentials to NVS.
  */
 esp_err_t wifi_manager_set_credentials(const char *ssid, const char *password);

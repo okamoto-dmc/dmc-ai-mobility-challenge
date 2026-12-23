@@ -31,6 +31,18 @@ void      camera_driver_fb_return(camera_fb_t *fb);
 
 /* ---- ランタイム調整（ダッシュボードから） ---- */
 esp_err_t   camera_driver_set_quality(int q);                  /* JPEG品質 4-63 (低=高画質) */
-esp_err_t   camera_driver_set_framesize_name(const char *name);/* "qvga"/"vga"/"svga" */
+esp_err_t   camera_driver_set_framesize_name(const char *name);/* "qvga"/"cif"/"hvga"/"vga" */
 int         camera_driver_get_quality(void);
 const char *camera_driver_get_framesize_name(void);
+
+/* ---- 性能計測（FPSボトルネック診断） ----
+ * 1フレームあたりの所要時間の指数移動平均（直近8フレーム相当）を返す。
+ * 読み取りで状態をリセットしないので、何度呼んでも同じ値が得られる。
+ * frames        : 起動以降にエンコードした累計フレーム数
+ * avg_capture_us: esp_camera_fb_get()（センサー/DMA待ち）
+ * avg_encode_us : JPEGエンコードのCPU時間 */
+void camera_driver_get_perf(uint32_t *frames, uint32_t *avg_capture_us, uint32_t *avg_encode_us);
+
+/* デバッグ: 次回の初期化から hmirror/vflip を上書き(-1で#define値に戻す) */
+void camera_driver_debug_flip(int h, int v);
+

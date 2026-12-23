@@ -3,6 +3,7 @@
 #include "sensors/imu_mpu6886.h"
 #include "tools/tool_robot.h"
 #include "cam_stream_server.h"
+#include "rc_server.h"
 #include "camera/camera_driver.h"
 #include "vision/course_preview.h"
 #include "bus/message_bus.h"
@@ -10,8 +11,10 @@
 
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "esp_log.h"
 #include "esp_http_server.h"
+#include "esp_heap_caps.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "cJSON.h"
@@ -98,9 +101,11 @@ static const char DASHBOARD_HTML[] =
 /* ===== ヘッダー（タイトル＋大きな電池表示＋メタ情報） ===== */
 "<div class='top'>"
 "<h1><span class='dot' id='ws-dot'></span>DMC AI-Mobility Challenge #1</h1>"
+"<b id='rname' style='font-family:ui-monospace,monospace;color:var(--acc)'></b>"
 "<div class='bat na' id='bat-box'><span class='ico'>&#128267;</span>"
 "<div><div class='v' id='bat'>-- V</div><div class='sub' id='bat-sub'>battery</div></div></div>"
 "<div class='spacer'></div>"
+"<a href='/rc' style='color:var(--acc);font-size:.85em;margin-right:12px'>&#128241; スマホRC</a>"
 "<div class='meta'>RSSI <span id='rssi'>--</span> &nbsp; Heap <span id='heap'>--</span>"
 "<br>build " __DATE__ " " __TIME__ "</div>"
 "</div>"
@@ -117,9 +122,10 @@ static const char DASHBOARD_HTML[] =
 "<button class='btn on' id='cam-btn' onclick='toggleCam()' style='flex:1'>Camera ON</button>"
 "</div>"
 "<div class='cam-row'><span>解像度</span>"
-"<button class='szb' data-sz='qvga' onclick=\"setSize('qvga')\">QVGA</button>"
-"<button class='szb' data-sz='vga' onclick=\"setSize('vga')\">VGA</button>"
-"<button class='szb' data-sz='svga' onclick=\"setSize('svga')\">SVGA</button>"
+"<button class='szb' data-sz='qvga' onclick=\"setSize('qvga')\" title='320x240 画角100% 実測25fps'>QVGA</button>"
+"<button class='szb' data-sz='cif' onclick=\"setSize('cif')\" title='400x296 画角94%(広め) 実測19fps'>CIF</button>"
+"<button class='szb' data-sz='hvga' onclick=\"setSize('hvga')\" title='480x320 中央クロップ(画角75%x67%) 実測20fps'>HVGA</button>"
+"<button class='szb' data-sz='vga' onclick=\"setSize('vga')\" title='640x480 画角100% 実測11fps ソフトJPEGエンコード律速'>VGA</button>"
 "</div>"
 "<div class='cam-row'><span>画質</span>"
 "<input type='range' id='q-slider' min='8' max='40' value='25' oninput='setQ(this.value)'>"
@@ -184,9 +190,9 @@ static const char DASHBOARD_HTML[] =
 "<h2>安全ガード（ToF障害物停止）</h2>"
 "<button class='btn big' id='guard-btn' onclick='toggleGuard()'>ガード: ON</button>"
 "<div class='cam-row'><span>停止距離(mm)</span>"
-"<input type='range' id='guarddm' min='30' max='500' value='150' oninput='setGuardDist()'>"
-"<span id='guarddm-v' style='min-width:3em;text-align:right'>150mm</span></div>"
-"<div class='hint'>※無効化すると前進中の障害物衝突を防げなくなります。電源を入れ直すと自動的にON・150mmに戻ります</div>"
+"<input type='range' id='guarddm' min='30' max='500' value='90' oninput='setGuardDist()'>"
+"<span id='guarddm-v' style='min-width:3em;text-align:right'>90mm</span></div>"
+"<div class='hint'>※無効化すると前進中の障害物衝突を防げなくなります。電源を入れ直すと自動的にON・90mmに戻ります</div>"
 "</div>"
 
 /* センサー */
@@ -195,7 +201,10 @@ static const char DASHBOARD_HTML[] =
 "<div class='rows'>"
 "<div class='row'><span>Motor</span><span class='val' id='motor'>--</span></div>"
 "<div class='row'><span>Claw</span><span class='val' id='claw'>--</span></div>"
-"<div class='row'><span>ToF</span><span class='val' id='tof'>--</span></div>"
+"<div class='row'><span>ToF下</span><span class='val' id='tof' "
+"title='下段(VL53L1X/ピンポン玉が見える高さ)  数値=距離 / ***=対象なし(正常) / ---=センサー検出不可'>--</span></div>"
+"<div class='row'><span>ToF上</span><span class='val' id='tof2' "
+"title='上段(VL53L0X/玉より高い障害物用)  数値=距離 / ***=対象なし(正常) / ---=センサー検出不可'>--</span></div>"
 "<div class='row'><span>ax</span><span class='val' id='ax'>--</span></div>"
 "<div class='row'><span>ay</span><span class='val' id='ay'>--</span></div>"
 "<div class='row'><span>az</span><span class='val' id='az'>--</span></div>"
@@ -227,6 +236,11 @@ static const char DASHBOARD_HTML[] =
 "  ws.onclose=function(){wsReady=false;wsDot(0);setTimeout(openWs,2000);};"
 "}"
 "openWs();"
+/* ロボットの名前（複数台を同じWiFiで使うときの見分け用） */
+"function loadName(){fetch('/rcstat',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){"
+"  document.getElementById('rname').textContent=s.name;document.title=s.name;"
+"}).catch(function(){setTimeout(loadName,3000);});}"
+"loadName();"
 "function sendWs(o){if(wsReady)ws.send(JSON.stringify(o));}"
 "function rc(d){if(d==='stop')sendWs({cmd:'stop'});else sendWs({cmd:'drive',speed:70,dir:d});}"
 /* ライントレース走行 ON/OFF。状態は /telemetry の linefollow で同期（自動OFFも反映） */
@@ -242,7 +256,7 @@ static const char DASHBOARD_HTML[] =
 "  b.textContent='カメラ先読み速度調整: '+(pvState?('ON  速度'+s+'%'):'OFF');"
 "  b.className='btn amber'+(pvState?' on':'');}}"
 /* 安全ガード（ToF障害物停止）ON/OFF・停止距離。無効化は誤操作防止のため確認ダイアログを出す */
-"var guardState=true,guardDist=150;"
+"var guardState=true,guardDist=90;"
 "function toggleGuard(){"
 "  if(guardState&&!confirm('安全ガードを無効化します。前進中に障害物へ衝突する恐れがあります。よろしいですか？'))return;"
 "  sendWs({cmd:'guard',enabled:!guardState,d_min:guardDist});}"
@@ -309,7 +323,7 @@ static const char DASHBOARD_HTML[] =
 "    if(recRows.length>1)dlBlob(new Blob([recRows.join('\\n')],{type:'text/csv'}),'sensorlog_'+ts2()+'.csv');"
 "    stopVideo();"
 "  }else{"
-"    recOn=true;recRows=['t_ms,motor_l,motor_r,claw,tof_mm,chain_tof_mm,vbat_mv,H1,H2,H3,H4,lineoff,cam_fps,rssi,ax,ay,az,gx,gy,gz,linefollow,pvs'];"
+"    recOn=true;recRows=['t_ms,motor_l,motor_r,claw,tof_mm,tof2_mm,chain_tof_mm,vbat_mv,H1,H2,H3,H4,lineoff,cam_fps,rssi,ax,ay,az,gx,gy,gz,linefollow,pvs'];"
 "    if(camOn)startVideo();"
 "  }"
 "  var b=document.getElementById('rec-btn'),s=document.getElementById('rec-stat');"
@@ -320,7 +334,7 @@ static const char DASHBOARD_HTML[] =
 "  var L=d.line||[-1,-1,-1,-1];var off='';"
 "  if(L[0]>=0){var H=[L[3],L[2],L[1],L[0]],pos=[-3,-1,1,3],sw=0,sp=0;"
 "    for(var i=0;i<4;i++){var w=Math.max(0,100-H[i]);sw+=w;sp+=w*pos[i];}off=sw>30?(-sp/sw).toFixed(2):'';}"
-"  var r=[Date.now()-recT0,d.motor_l,d.motor_r,d.claw_angle,d.tof_mm,d.chain_tof_mm,d.vbat_mv,"
+"  var r=[Date.now()-recT0,d.motor_l,d.motor_r,d.claw_angle,d.tof_mm,d.tof2_mm,d.chain_tof_mm,d.vbat_mv,"
 "    L[3],L[2],L[1],L[0],off,(d.cam_fps!=null?d.cam_fps.toFixed(1):''),d.rssi,"
 "    (d.ax!=null?d.ax.toFixed(3):''),(d.ay!=null?d.ay.toFixed(3):''),(d.az!=null?d.az.toFixed(3):''),"
 "    (d.gx!=null?d.gx.toFixed(1):''),(d.gy!=null?d.gy.toFixed(1):''),(d.gz!=null?d.gz.toFixed(1):''),"
@@ -339,7 +353,9 @@ static const char DASHBOARD_HTML[] =
 "    if(d.vbat_mv!=null)updBat(d.vbat_mv);"
 "    set('motor','L:'+d.motor_l+' R:'+d.motor_r);"
 "    set('claw',d.claw_angle+'°');"
-"    set('tof',d.tof_mm>=0?d.tof_mm+'mm':'---');"
+/* ToF表示: 数値=実測距離 / '***'=センサーは動作中だが対象なし / '---'=センサー検出不可 */
+"    set('tof',d.tof_mm>=0?d.tof_mm+'mm':(d.tof_mm==-2?'***':'---'));"
+"    set('tof2',d.tof2_mm>=0?d.tof2_mm+'mm':(d.tof2_mm==-2?'***':'---'));"
 /* ライン4ch: d.line=[ch0,ch1,ch2,ch3]=[H4,H3,H2,H1] → H1-H4(左→右)に並べ替え。
  * 黒線=低値(10-15)/白=高値(100-110)。darkness=max(0,100-val)を重みに加重重心でライン位置を求め、
  * 符号反転して「ロボットの横ずれ」にする。
@@ -427,12 +443,28 @@ static esp_err_t root_handler(httpd_req_t *req)
     return httpd_resp_send(req, DASHBOARD_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
+static esp_err_t telemetry_error(httpd_req_t *req, char *buf, const char *status)
+{
+    free(buf);
+    httpd_resp_set_status(req, status);
+    return httpd_resp_send(req, NULL, 0);
+}
+
 /* GET /telemetry — telemetry_to_json() の JSON に IMU を追加して返す */
 static esp_err_t telemetry_handler(httpd_req_t *req)
 {
-    /* ベースJSON: telemetry_to_json() は "{ ... }" を返す */
-    char base[512];
-    int base_len = telemetry_to_json(base, sizeof(base));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+    /* 長いメッセージが入ると数KBになるため、httpdタスクのスタックではなくPSRAMに置く */
+    const size_t cap = TELEM_JSON_MAX + 512;   /* 512 = 下で追加するフィールドの分 */
+    char *buf = heap_caps_malloc_prefer(cap, 2, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT, MALLOC_CAP_8BIT);
+    if (!buf) return telemetry_error(req, NULL, "500 Internal Server Error");
+
+    /* ベースJSON: telemetry_to_json() は "{ ... }" を返す。作れなければ 0 */
+    int base_len = telemetry_to_json(buf, cap);
+    if (base_len <= 1) return telemetry_error(req, buf, "503 Service Unavailable");
 
     /* IMU 読み取り */
     float ax=0,ay=0,az=0,gx=0,gy=0,gz=0;
@@ -446,11 +478,6 @@ static esp_err_t telemetry_handler(httpd_req_t *req)
         }
     }
 
-    /* ベースJSONの末尾 "}" を削って IMU フィールドを追加 */
-    if (base_len > 1 && base[base_len-1] == '}') {
-        base[base_len-1] = '\0'; /* "}" を削除 */
-    }
-
     float cam_fps = cam_stream_get_fps();
 
     int lf = tool_robot_get_linefollow() ? 1 : 0;
@@ -462,30 +489,32 @@ static esp_err_t telemetry_handler(httpd_req_t *req)
     bool guard_en; uint16_t guard_dmin;
     tool_robot_get_guard_cache(&guard_en, &guard_dmin);
 
-    char buf[900];
+    /* ベースJSONの末尾 "}" の位置から、残りのフィールドを上書きで続ける */
+    char  *tail     = buf + base_len - 1;
+    size_t tail_cap = cap - (base_len - 1);
     int len;
     if (imu_ok) {
-        len = snprintf(buf, sizeof(buf),
-            "%s,\"ax\":%.4f,\"ay\":%.4f,\"az\":%.4f"
+        len = snprintf(tail, tail_cap,
+            ",\"ax\":%.4f,\"ay\":%.4f,\"az\":%.4f"
             ",\"gx\":%.2f,\"gy\":%.2f,\"gz\":%.2f,\"cam_fps\":%.1f"
             ",\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
             ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d"
             ",\"guard_en\":%d,\"guard_dmin\":%d}",
-            base, ax, ay, az, gx, gy, gz, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
+            ax, ay, az, gx, gy, gz, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
             guard_en ? 1 : 0, guard_dmin);
     } else {
-        len = snprintf(buf, sizeof(buf),
-            "%s,\"cam_fps\":%.1f,\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
+        len = snprintf(tail, tail_cap,
+            ",\"cam_fps\":%.1f,\"linefollow\":%d,\"lfbl\":%d,\"lfbr\":%d,\"lfkp\":%d"
             ",\"pv\":%d,\"pvs\":%d,\"claw_open\":%d,\"claw_close\":%d"
             ",\"guard_en\":%d,\"guard_dmin\":%d}",
-            base, cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
+            cam_fps, lf, lfbl, lfbr, lfkp, pv, pvs, cao, cac,
             guard_en ? 1 : 0, guard_dmin);
     }
+    if (len < 0 || (size_t)len >= tail_cap) return telemetry_error(req, buf, "500 Internal Server Error");
 
-    httpd_resp_set_type(req, "application/json");
-    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
-    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
-    return httpd_resp_send(req, buf, len);
+    esp_err_t err = httpd_resp_send(req, buf, base_len - 1 + len);
+    free(buf);
+    return err;
 }
 
 /* WebSocket — RC コマンド受信 */
@@ -676,6 +705,7 @@ esp_err_t dashboard_server_start(void)
     config.server_port      = 80;
     config.max_open_sockets = 7;
     config.stack_size       = 8192;
+    config.max_uri_handlers = 12;   /* 既定8。RC用の4本を追加したため */
 
     esp_err_t err = httpd_start(&s_server, &config);
     if (err != ESP_OK) {
@@ -692,6 +722,9 @@ esp_err_t dashboard_server_start(void)
     httpd_register_uri_handler(s_server, &tel);
     httpd_register_uri_handler(s_server, &ws);
     httpd_register_uri_handler(s_server, &cmd);
+
+    /* スマホRCアプリ(/rc)。HTTP版はキー操作・タッチ操作が使える（傾きはHTTPS版のみ） */
+    rc_register_handlers(s_server);
 
     ESP_LOGI(TAG, "Dashboard server started on port 80");
     return ESP_OK;

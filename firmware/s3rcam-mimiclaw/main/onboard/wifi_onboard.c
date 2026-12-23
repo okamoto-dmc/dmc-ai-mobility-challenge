@@ -3,6 +3,7 @@
 #include "mimi_config.h"
 #include "wifi/wifi_manager.h"
 #include "channels/telegram/telegram_bot.h"
+#include "llm/llm_models.h"
 
 #include <stdint.h>
 #include <stdlib.h>
@@ -69,6 +70,59 @@ static void json_add_effective_config_u16(cJSON *root, const char *json_key,
     }
 
     cJSON_AddStringToObject(root, json_key, value);
+}
+
+/* 鍵やパスワードは中身を返さず、「入っているか」だけを <name>_set で返す。
+ * 設定用Wi-Fiはパスワードなしで、近くの人なら誰でも /config を読めるため。 */
+static void json_add_secret_state(cJSON *root, const char *json_key,
+                                  const char *ns, const char *nvs_key,
+                                  const char *build_val)
+{
+    size_t len = 0;
+    bool set = false, found = false;
+
+    nvs_handle_t nvs;
+    if (nvs_open(ns, NVS_READONLY, &nvs) == ESP_OK) {
+        if (nvs_get_str(nvs, nvs_key, NULL, &len) == ESP_OK) {
+            found = true;
+            set = len > 1;
+        }
+        nvs_close(nvs);
+    }
+    if (!found) set = build_val && build_val[0];
+
+    char name[40];
+    snprintf(name, sizeof(name), "%s_set", json_key);
+    cJSON_AddBoolToObject(root, name, set);
+}
+
+/* 選べるモデルの一覧と、今のモデル */
+static void json_add_models(cJSON *root)
+{
+    char saved[LLM_MODEL_ID_MAX] = {0}, model[LLM_MODEL_ID_MAX];
+    nvs_handle_t nvs;
+    if (nvs_open(MIMI_NVS_LLM, NVS_READONLY, &nvs) == ESP_OK) {
+        size_t len = sizeof(saved);
+        if (nvs_get_str(nvs, MIMI_NVS_KEY_MODEL, saved, &len) != ESP_OK) saved[0] = '\0';
+        nvs_close(nvs);
+    }
+    if (!saved[0]) strlcpy(saved, MIMI_SECRET_MODEL, sizeof(saved));
+    if (!llm_model_normalize(saved, model, sizeof(model))) {
+        strlcpy(model, MIMI_LLM_DEFAULT_MODEL, sizeof(model));
+    }
+    cJSON_AddStringToObject(root, "model", model);
+
+    cJSON *arr = cJSON_AddArrayToObject(root, "models");
+    size_t n = 0;
+    const llm_model_info_t *m = llm_models_list(&n);
+    for (size_t i = 0; i < n; i++) {
+        char label[160];
+        snprintf(label, sizeof(label), "%s：%s", m[i].name, m[i].note);
+        cJSON *o = cJSON_CreateObject();
+        cJSON_AddStringToObject(o, "id", m[i].id);
+        cJSON_AddStringToObject(o, "label", label);
+        cJSON_AddItemToArray(arr, o);
+    }
 }
 
 /* ── DNS hijack ─────────────────────────────────────────────────── */
@@ -217,22 +271,22 @@ static esp_err_t http_get_config(httpd_req_t *req)
     }
 
     json_add_effective_config(root, "ssid", MIMI_NVS_WIFI, MIMI_NVS_KEY_SSID, MIMI_SECRET_WIFI_SSID);
-    json_add_effective_config(root, "password", MIMI_NVS_WIFI, MIMI_NVS_KEY_PASS, MIMI_SECRET_WIFI_PASS);
-    json_add_effective_config(root, "api_key", MIMI_NVS_LLM, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_API_KEY);
-    json_add_effective_config(root, "model", MIMI_NVS_LLM, MIMI_NVS_KEY_MODEL, MIMI_SECRET_MODEL);
+    json_add_secret_state(root, "password", MIMI_NVS_WIFI, MIMI_NVS_KEY_PASS, MIMI_SECRET_WIFI_PASS);
+    json_add_secret_state(root, "api_key", MIMI_NVS_LLM, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_API_KEY);
+    json_add_models(root);
     json_add_effective_config(root, "provider", MIMI_NVS_LLM, MIMI_NVS_KEY_PROVIDER, MIMI_SECRET_MODEL_PROVIDER);
-    json_add_effective_config(root, "tg_token", MIMI_NVS_TG, MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN);
+    json_add_secret_state(root, "tg_token", MIMI_NVS_TG, MIMI_NVS_KEY_TG_TOKEN, MIMI_SECRET_TG_TOKEN);
     {
         char owner[32];
         cJSON_AddBoolToObject(root, "tg_owner", telegram_get_owner(owner, sizeof(owner)));
     }
     json_add_effective_config(root, "feishu_app_id", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_ID, MIMI_SECRET_FEISHU_APP_ID);
-    json_add_effective_config(root, "feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET, MIMI_SECRET_FEISHU_APP_SECRET);
+    json_add_secret_state(root, "feishu_app_secret", MIMI_NVS_FEISHU, MIMI_NVS_KEY_FEISHU_APP_SECRET, MIMI_SECRET_FEISHU_APP_SECRET);
     json_add_effective_config(root, "proxy_host", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_HOST, MIMI_SECRET_PROXY_HOST);
     json_add_effective_config_u16(root, "proxy_port", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_PORT, MIMI_SECRET_PROXY_PORT);
     json_add_effective_config(root, "proxy_type", MIMI_NVS_PROXY, MIMI_NVS_KEY_PROXY_TYPE, MIMI_SECRET_PROXY_TYPE);
-    json_add_effective_config(root, "search_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_SEARCH_KEY);
-    json_add_effective_config(root, "tavily_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_TAVILY_KEY, MIMI_SECRET_TAVILY_KEY);
+    json_add_secret_state(root, "search_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_API_KEY, MIMI_SECRET_SEARCH_KEY);
+    json_add_secret_state(root, "tavily_key", MIMI_NVS_SEARCH, MIMI_NVS_KEY_TAVILY_KEY, MIMI_SECRET_TAVILY_KEY);
 
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -250,7 +304,7 @@ static esp_err_t http_get_config(httpd_req_t *req)
 
 /*
  * Sync one JSON string field into NVS.
- * - missing field: leave current NVS value unchanged
+ * - missing field: leave current NVS value unchanged (the page omits secrets left blank)
  * - empty string: erase current NVS value
  * - non-empty string: save/update current NVS value
  */
@@ -346,7 +400,17 @@ static esp_err_t http_post_save(httpd_req_t *req)
 
     /* LLM */
     nvs_sync_field(root, "api_key",  MIMI_NVS_LLM,    MIMI_NVS_KEY_API_KEY);
-    nvs_sync_field(root, "model",    MIMI_NVS_LLM,    MIMI_NVS_KEY_MODEL);
+    {
+        /* 大文字や空白を直し、モデル名として正しいときだけ保存する */
+        cJSON *item = cJSON_GetObjectItem(root, "model");
+        char model[LLM_MODEL_ID_MAX];
+        if (cJSON_IsString(item) && llm_model_normalize(item->valuestring, model, sizeof(model))) {
+            cJSON_ReplaceItemInObject(root, "model", cJSON_CreateString(model));
+            nvs_sync_field(root, "model", MIMI_NVS_LLM, MIMI_NVS_KEY_MODEL);
+        } else if (item) {
+            ESP_LOGW(TAG, "Ignoring invalid model name");
+        }
+    }
     /* Only Anthropic is supported (the OpenAI path has no vision support).
      * Saving the page also migrates a stale "openai" setting back. */
     {
@@ -393,11 +457,8 @@ static esp_err_t http_post_save(httpd_req_t *req)
 
 static esp_err_t start_softap(bool keep_sta)
 {
-    /* Get last 2 bytes of MAC for unique SSID suffix */
-    uint8_t mac[6];
-    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
-    char ssid[32];
-    snprintf(ssid, sizeof(ssid), "%s%02X%02X", MIMI_ONBOARD_AP_PREFIX, mac[4], mac[5]);
+    /* Unique per robot (last 2 bytes of the MAC); the same name is shown on the RC page. */
+    const char *ssid = wifi_manager_get_robot_name();
 
     /* Create AP netif if not already present */
     static esp_netif_t *ap_netif = NULL;

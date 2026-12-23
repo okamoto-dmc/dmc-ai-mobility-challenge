@@ -1,4 +1,5 @@
 #include "cam_stream_server.h"
+#include "stream_pace.h"
 #include "../camera/camera_driver.h"
 #include "../vision/course_preview.h"
 #include "esp_http_server.h"
@@ -19,9 +20,14 @@ static const char *TAG = "cam_stream";
  * 大幅にFPSが向上する。
  * ========================================================================== */
 
-/* MJPEGストリームの目標FPS（等間隔ペーシング）。不安定リンクで安定化。
- * FPVには15fps程度で十分滑らか。良好リンクならこの値で頭打ち。 */
-#define STREAM_TARGET_FPS 15
+/* MJPEGストリームの目標FPS（等間隔ペーシング）。不安定リンクでの安定化用。
+ * パイプラインの自然な上限は QVGA で約26fps（capture約16ms + encode約18ms + send約1-14ms）
+ * なので、25 はわずかに絞る値＝スロットルとして機能しつつ目標の20fpsを余裕で満たす。
+ * これを自然上限より上（30等）にするとペーシングが一切効かなくなり、
+ * 弱いリンクでバースト→TCP再送storm→FPS乱高下を招くため上げないこと。 */
+#define STREAM_TARGET_FPS 25
+/* 現在の送信間隔。混雑時は stream_pace_next() が広げる（複数台の同時利用対策）。 */
+static volatile int32_t s_pace_us = 1000000 / STREAM_TARGET_FPS;
 
 #define PART_BOUNDARY "123456789000000000000987654321"
 static const char *STREAM_CONTENT_TYPE =
@@ -43,7 +49,18 @@ bool cam_stream_is_active(void) { return s_stream_active; }
  *  帯域とカメラを食い続け、再接続後のFPSを崩壊させるのを防ぐ) */
 static volatile uint32_t s_stream_gen = 0;
 
-static esp_err_t stream_handler(httpd_req_t *req) {
+/* /perf — FPSボトルネック診断用。1フレームあたりの所要時間を
+ * capture=センサー/DMA待ち, encode=ソフトJPEG, send=HTTP送出 に分けて記録する。
+ * WiFi経由で読めるのでシリアル監視が不要＝測定自体がストリームを乱さない。
+ * camera_driver 側と同じく指数移動平均（読み取りでリセットしない）。 */
+static volatile uint32_t s_send_us = 0;
+
+/* MJPEG配信の本体。req に対してクライアントが切断するか新しい接続に追い出されるまで
+ * フレームを送り続ける（ブロッキング）。
+ * 同期ハンドラ(ポート81・stream_handler)と非同期ハンドラ(HTTPS・stream_handler_async)の
+ * 両方から呼ばれる。配信ロジックを1箇所に保つことで、単一ストリーム強制・ペーシング・
+ * カメラdeinit条件が両経路で必ず同じ挙動になる。 */
+static esp_err_t stream_serve(httpd_req_t *req) {
     uint32_t my_gen = ++s_stream_gen;   /* 自分の世代。新規接続が来たら古い方が退く */
 
     // Nagle 無効化 (フレームを即時送出してレイテンシ削減)
@@ -62,6 +79,7 @@ static esp_err_t stream_handler(httpd_req_t *req) {
 
     ESP_LOGI(TAG, "MJPEG stream started (gen=%u)", (unsigned)my_gen);
     s_stream_active = true;
+    s_send_us = 0;   /* 前セッション（別解像度・切断時のスパイク）の平均を持ち越さない */
 
     char part_buf[64];
     int64_t fps_t0 = esp_timer_get_time();
@@ -71,7 +89,8 @@ static esp_err_t stream_handler(httpd_req_t *req) {
      * 不安定なWiFiリンクで、無制限に速く送ると「バースト→TCP再送storm→崩壊」を
      * 繰り返してFPSが2〜15fpsに乱高下する。一定間隔に抑えるとリンクに余裕ができ、
      * 安定した~目標FPSになる。良好リンクでも目標FPSで頭打ちになる（FPVには十分滑らか）。 */
-    const int64_t frame_interval_us = 1000000 / STREAM_TARGET_FPS;
+    const int32_t min_interval_us = 1000000 / STREAM_TARGET_FPS;
+    s_pace_us = min_interval_us;
     int64_t next_frame_us = esp_timer_get_time();
 
     while (true) {
@@ -96,14 +115,22 @@ static esp_err_t stream_handler(httpd_req_t *req) {
             res = httpd_resp_send_chunk(req, part_buf, hlen);
         }
         if (res == ESP_OK) {
+            int64_t t_send0 = esp_timer_get_time();
             res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+            uint32_t dt = (uint32_t)(esp_timer_get_time() - t_send0);
+            /* 1秒超は定常状態ではなく「死にかけソケットが SO_SNDTIMEO(3秒)まで
+             * ブロックしている」ケース。移動平均に入れると数百フレーム分汚染されるので捨てる。 */
+            if (dt < 1000000) {
+                s_send_us = s_send_us ? s_send_us + (((int32_t)(dt - s_send_us)) >> 3) : dt;
+            }
+            s_pace_us = stream_pace_next(s_pace_us, dt, min_interval_us);
         }
         camera_driver_fb_return(fb);
 
         if (res != ESP_OK) break;  // クライアント切断
 
         // 目標間隔まで待つ（送出が間隔より速かった分だけ寝かせる）
-        next_frame_us += frame_interval_us;
+        next_frame_us += s_pace_us;
         int64_t now = esp_timer_get_time();
         if (next_frame_us > now) {
             vTaskDelay(pdMS_TO_TICKS((next_frame_us - now) / 1000));
@@ -136,6 +163,36 @@ static esp_err_t stream_handler(httpd_req_t *req) {
     return res;
 }
 
+/* ポート81用（従来どおり）。専用httpdが配信ループを回す。 */
+static esp_err_t stream_handler(httpd_req_t *req) {
+    return stream_serve(req);
+}
+
+/* ---- HTTPS用の非同期配信 ----
+ * ★httpdは1タスクで全接続を処理するため、配信ループをハンドラ内で回すと、
+ *   配信中は同じサーバ上の他のリクエスト（RCの操作コマンド）が全く処理されない。
+ *   （ポート81で配信中に /perf が応答しなかったのと同じ現象。RCでは致命的）
+ *   → httpd_req_async_handler_begin() でリクエストを切り離し、別タスクで配信する。
+ *     ハンドラ自体は即座に返るので、サーバタスクは制御リクエストを処理し続けられる。 */
+static void stream_async_task(void *arg) {
+    httpd_req_t *areq = (httpd_req_t *)arg;
+    stream_serve(areq);
+    httpd_req_async_handler_complete(areq);
+    vTaskDelete(NULL);
+}
+
+static esp_err_t stream_handler_async(httpd_req_t *req) {
+    httpd_req_t *areq = NULL;
+    esp_err_t e = httpd_req_async_handler_begin(req, &areq);
+    if (e != ESP_OK) return e;
+    /* スタックは配信ループ＋TLS送信を賄える大きさ。内部RAMの消費を抑えるため8KB。 */
+    if (xTaskCreate(stream_async_task, "stream_tls", 8192, areq, tskIDLE_PRIORITY + 5, NULL) != pdPASS) {
+        httpd_req_async_handler_complete(areq);
+        return ESP_ERR_NO_MEM;
+    }
+    return ESP_OK;
+}
+
 /* /snapshot — JPEG 1枚 (scan_area デバッグ・手動取得用) */
 static esp_err_t snapshot_handler(httpd_req_t *req) {
     int sockfd = httpd_req_to_sockfd(req);
@@ -155,6 +212,23 @@ static esp_err_t snapshot_handler(httpd_req_t *req) {
     esp_err_t ret = httpd_resp_send(req, (const char *)fb->buf, fb->len);
     camera_driver_fb_return(fb);
     return ret;
+}
+
+static esp_err_t perf_handler(httpd_req_t *req) {
+    uint32_t frames = 0, cap_us = 0, enc_us = 0;
+    camera_driver_get_perf(&frames, &cap_us, &enc_us);
+    uint32_t su = s_send_us;
+
+    char json[256];
+    int n = snprintf(json, sizeof(json),
+                     "{\"frames\":%u,\"capture_us\":%u,\"encode_us\":%u,\"send_us\":%u,"
+                     "\"fps\":%.2f,\"target_fps\":%d}",
+                     (unsigned)frames, (unsigned)cap_us, (unsigned)enc_us, (unsigned)su,
+                     s_cam_fps, (int)(1000000 / s_pace_us));
+    httpd_resp_set_type(req, "application/json");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    return httpd_resp_send(req, json, n);
 }
 
 static httpd_handle_t s_cam_server = NULL;
@@ -184,10 +258,23 @@ esp_err_t cam_stream_server_start(void) {
     };
     httpd_register_uri_handler(s_cam_server, &snap_uri);
 
+    httpd_uri_t perf_uri = {
+        .uri = "/perf", .method = HTTP_GET, .handler = perf_handler,
+    };
+    httpd_register_uri_handler(s_cam_server, &perf_uri);
+
     ESP_LOGI(TAG, "Camera stream server started on port 81 (native MJPEG)");
     ESP_LOGI(TAG, "  Stream:   http://<IP>:81/stream");
     ESP_LOGI(TAG, "  Snapshot: http://<IP>:81/snapshot");
     return ret;
+}
+
+/* HTTPSサーバ(RCアプリ用)に /stream を非同期版で登録する。
+ * HTTPSページから http://...:81/stream を読むとmixed contentでブロックされるため、
+ * 同一オリジンのHTTPSで配信する必要がある。 */
+esp_err_t cam_stream_register_https(httpd_handle_t server) {
+    httpd_uri_t u = { .uri = "/stream", .method = HTTP_GET, .handler = stream_handler_async };
+    return httpd_register_uri_handler(server, &u);
 }
 
 void cam_stream_server_stop(void) {

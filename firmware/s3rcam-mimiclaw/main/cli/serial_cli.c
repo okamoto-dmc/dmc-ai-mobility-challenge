@@ -1,4 +1,5 @@
 #include "serial_cli.h"
+#include "camera/camera_driver.h"
 #include "mimi_config.h"
 #include "mbedtls/base64.h"
 #include "wifi/wifi_manager.h"
@@ -230,9 +231,9 @@ static int cmd_set_api_key(int argc, char **argv)
         arg_print_errors(stderr, api_key_args.end, argv[0]);
         return 1;
     }
-    llm_set_api_key(api_key_args.key->sval[0]);
-    printf("API key saved.\n");
-    return 0;
+    esp_err_t err = llm_set_api_key(api_key_args.key->sval[0]);
+    printf(err == ESP_OK ? "API key saved.\n" : "API key NOT saved.\n");
+    return err == ESP_OK ? 0 : 1;
 }
 
 /* --- set_model command --- */
@@ -248,8 +249,15 @@ static int cmd_set_model(int argc, char **argv)
         arg_print_errors(stderr, model_args.end, argv[0]);
         return 1;
     }
-    llm_set_model(model_args.model->sval[0]);
-    printf("Model set.\n");
+    esp_err_t err = llm_set_model(model_args.model->sval[0]);
+    if (err != ESP_OK) {
+        printf("Model NOT changed (%s). Example: set_model %s\n",
+               esp_err_to_name(err), MIMI_LLM_DEFAULT_MODEL);
+        return 1;
+    }
+    char model[64];
+    llm_get_model(model, sizeof(model));
+    printf("Model set: %s\n", model);
     return 0;
 }
 
@@ -472,11 +480,12 @@ static bool build_skill_path(const char *name, char *out, size_t out_size)
     if (strstr(name, "..") != NULL) return false;
     if (strchr(name, '/') != NULL || strchr(name, '\\') != NULL) return false;
 
-    if (has_md_suffix(name)) {
-        snprintf(out, out_size, MIMI_SKILLS_PREFIX "%s", name);
-    } else {
-        snprintf(out, out_size, MIMI_SKILLS_PREFIX "%s.md", name);
-    }
+    /* 切り詰めが起きたら失敗扱いにする（黙って短いパスでfopenして
+     * 「Skill not found」になるのを防ぐ） */
+    int n = has_md_suffix(name)
+                ? snprintf(out, out_size, MIMI_SKILLS_PREFIX "%s", name)
+                : snprintf(out, out_size, MIMI_SKILLS_PREFIX "%s.md", name);
+    if (n < 0 || (size_t)n >= out_size) return false;
     return true;
 }
 
@@ -874,6 +883,19 @@ static int cmd_web_search(int argc, char **argv)
     printf("%s\n", output[0] ? output : "(empty)");
     free(output);
     return (err == ESP_OK) ? 0 : 1;
+}
+
+/* --- cam_flip <h> <v>: 反転設定を上書きして撮り直し、last_cam.jpg に保存（切り分け用） --- */
+static int cmd_cam_flip(int argc, char **argv)
+{
+    if (argc != 3) { printf("usage: cam_flip <hmirror 0|1> <vflip 0|1>\n"); return 1; }
+    camera_driver_debug_flip(atoi(argv[1]), atoi(argv[2]));
+    camera_driver_deinit();           /* 次の撮影で再初期化され設定が適用される */
+    uint8_t *buf = NULL; size_t len = 0;
+    esp_err_t e = camera_driver_capture_jpeg(&buf, &len);
+    printf("cam_flip h=%s v=%s -> %s (%d bytes)\n", argv[1], argv[2], esp_err_to_name(e), (int)len);
+    free(buf);
+    return e == ESP_OK ? 0 : 1;
 }
 
 /* --- cam_dump command: dump /spiffs/last_cam.jpg as base64 over serial ---
@@ -1354,6 +1376,13 @@ esp_err_t serial_cli_init(void)
         .func = &cmd_cam_dump,
     };
     esp_console_cmd_register(&cam_dump_cmd);
+
+    esp_console_cmd_t cam_flip_cmd = {
+        .command = "cam_flip",
+        .help = "cam_flip <h 0|1> <v 0|1>: override mirror/flip, recapture to last_cam.jpg",
+        .func = &cmd_cam_flip,
+    };
+    esp_console_cmd_register(&cam_flip_cmd);
 
     /* tof_scan — find VL53L0X I2C by trying multiple GPIO pairs */
     esp_console_cmd_t tof_scan_cmd = {

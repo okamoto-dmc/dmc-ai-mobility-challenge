@@ -79,6 +79,7 @@ static SemaphoreHandle_t s_bridge_mutex = NULL;
 #define BRIDGE_CMD_GET_TOF  0xFE  // VoiceS3R が Port B の VL53L0X を読んで返す
 #define BRIDGE_CMD_GET_LINE 0xFC  // VoiceS3R が 0x49 のラインセンサを読んで返す
 #define BRIDGE_CMD_GET_VBAT 0xF7  // VoiceS3R が INA226(0x40) を読んでバッテリー電圧mVを返す
+#define BRIDGE_CMD_GET_TOF2      0xF2  // 2台目ToF(上段/VL53L0X, Port B想定)の距離取得
 #define BRIDGE_CMD_GET_CHAIN_TOF 0xF3  // VoiceS3R が M5Stack Chain ToF(VL53L0C, UARTデイジーチェーン,
                                         // Port B/Port Cどちらでも自動検出)を読んで返す(トライアル)
 
@@ -282,6 +283,10 @@ esp_err_t bridge_get_tof(uint16_t *mm)
             if (b == 0xAA && body_len >= 5 &&
                 body[0] == 0x01 && body[1] == BRIDGE_ACK && body[2] == BRIDGE_CMD_GET_TOF) {
                 uint16_t raw = ((uint16_t)body[3] << 8) | body[4];
+                /* VoiceS3R側の特殊値:
+                 *   0xFFFF = センサー検出不可 → ESP_ERR_NOT_FOUND
+                 *   0xFFFE = 動作中だが対象なし → ESP_OK のまま値を通し、
+                 *            呼び出し側(tool_tof.c)が「測定値なし」として扱う */
                 if (raw == 0xFFFF) {
                     ret = ESP_ERR_NOT_FOUND;
                 } else {
@@ -421,6 +426,69 @@ esp_err_t bridge_get_chain_tof(uint16_t *mm)
         }
     }
 chain_tof_done:
+    if (s_bridge_mutex) xSemaphoreGive(s_bridge_mutex);
+    return ret;
+}
+
+/* 2台目ToF（上段/VL53L0X）を CMD_GET_TOF2(0xF2) で読む。
+ * 1台目(bridge_get_tof)と同じ規約:
+ *   0xFFFF → ESP_ERR_NOT_FOUND（センサー検出不可）
+ *   0xFFFE → ESP_OK かつ *mm=TOF_RAW_NO_TARGET（動作中だが対象なし） */
+esp_err_t bridge_get_tof2(uint16_t *mm)
+{
+    if (!s_initialized) return ESP_ERR_INVALID_STATE;
+    if (!mm) return ESP_ERR_INVALID_ARG;
+
+    uint8_t pkt[9];
+    uint8_t idx = 0;
+    pkt[idx++] = 0xAA; pkt[idx++] = 0x55;
+    pkt[idx++] = 2;
+    pkt[idx++] = 0x01; pkt[idx++] = BRIDGE_CMD_GET_TOF2;
+    pkt[idx++] = bridge_crc8(&pkt[3], 2);
+    pkt[idx++] = 0x55; pkt[idx++] = 0xAA;
+
+    if (s_bridge_mutex && xSemaphoreTake(s_bridge_mutex, pdMS_TO_TICKS(400)) != pdTRUE)
+        return ESP_ERR_TIMEOUT;
+    uart_flush_input(BRIDGE_UART_PORT);
+    uart_write_bytes(BRIDGE_UART_PORT, (const char *)pkt, idx);
+
+    enum { WAIT_H1, WAIT_H2, WAIT_LEN, WAIT_BODY, WAIT_CRC, WAIT_F1, WAIT_F2 } st = WAIT_H1;
+    uint8_t body[8] = {0};
+    uint8_t body_len = 0, body_idx = 0;
+    int64_t deadline_us = esp_timer_get_time() + 200000LL;
+    esp_err_t ret = ESP_ERR_TIMEOUT;
+
+    while (esp_timer_get_time() < deadline_us) {
+        uint8_t b;
+        TickType_t remain = pdMS_TO_TICKS((deadline_us - esp_timer_get_time()) / 1000 + 1);
+        if (uart_read_bytes(BRIDGE_UART_PORT, &b, 1, remain) != 1) break;
+        switch (st) {
+        case WAIT_H1: if (b == 0xAA) st = WAIT_H2; break;
+        case WAIT_H2: st = (b == 0x55) ? WAIT_LEN : WAIT_H1; break;
+        case WAIT_LEN:
+            if (b == 0 || b > 8) { st = WAIT_H1; break; }
+            body_len = b; body_idx = 0; st = WAIT_BODY; break;
+        case WAIT_BODY:
+            body[body_idx++] = b;
+            if (body_idx >= body_len) st = WAIT_CRC;
+            break;
+        case WAIT_CRC:
+            if (bridge_crc8(body, body_len) != b) { st = WAIT_H1; break; }
+            st = WAIT_F1; break;
+        case WAIT_F1: st = (b == 0x55) ? WAIT_F2 : WAIT_H1; break;
+        case WAIT_F2:
+            if (b == 0xAA && body_len >= 5 &&
+                body[0] == 0x01 && body[1] == BRIDGE_ACK && body[2] == BRIDGE_CMD_GET_TOF2) {
+                uint16_t raw = ((uint16_t)body[3] << 8) | body[4];
+                if (raw == 0xFFFF) ret = ESP_ERR_NOT_FOUND;
+                else { *mm = raw; ret = ESP_OK; }
+            } else {
+                ret = ESP_ERR_INVALID_RESPONSE;
+            }
+            goto tof2_done;
+        }
+    }
+tof2_done:
     if (s_bridge_mutex) xSemaphoreGive(s_bridge_mutex);
     return ret;
 }
@@ -930,7 +998,9 @@ esp_err_t bridge_speak(uint8_t phrase_id)
 #define BRIDGE_CMD_SET_GUARD  0xF5
 #define BRIDGE_CMD_GET_GUARD  0xF4
 static bool     s_guardEnabledCache = true;
-static uint16_t s_guardDMinCache    = 150;
+/* VoiceS3R側 TOF_GUARD_D_MIN_DEFAULT_MM と同じ既定値にしておく
+ * （起動直後、まだGET_GUARDで実値を取得できていない間の表示用キャッシュ） */
+static uint16_t s_guardDMinCache    = 90;
 
 esp_err_t bridge_set_guard(bool enabled, uint16_t d_min_mm)
 {

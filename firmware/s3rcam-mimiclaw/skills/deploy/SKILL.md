@@ -49,7 +49,7 @@ Edit `main/mimi_secrets.h` — fill in ALL required fields:
 #define MIMI_SECRET_WIFI_PASS       "YourWiFiPassword"     // REQUIRED
 #define MIMI_SECRET_TG_TOKEN        "123456:ABC-DEF..."    // REQUIRED
 #define MIMI_SECRET_API_KEY         "sk-ant-api03-..."     // REQUIRED
-#define MIMI_SECRET_MODEL           ""                     // optional, defaults to claude-opus-4-5
+#define MIMI_SECRET_MODEL           ""                     // optional, defaults to claude-haiku-5-5
 #define MIMI_SECRET_SEARCH_KEY      ""                     // optional: Brave Search API key
 #define MIMI_SECRET_PROXY_HOST      ""                     // optional: e.g. "192.168.1.83"
 #define MIMI_SECRET_PROXY_PORT      ""                     // optional: e.g. "7897"
@@ -138,7 +138,7 @@ mimi> config_show                  # see current config
 mimi> wifi_set NewSSID NewPass     # change WiFi
 mimi> set_tg_token 123456:ABC...   # change Telegram token
 mimi> set_api_key sk-ant-...       # change API key
-mimi> set_model claude-sonnet-4-5  # change model
+mimi> set_model claude-sonnet-5-5  # change model
 mimi> set_proxy 192.168.1.83 7897  # set proxy
 mimi> clear_proxy                  # remove proxy
 mimi> heap_info                    # check memory

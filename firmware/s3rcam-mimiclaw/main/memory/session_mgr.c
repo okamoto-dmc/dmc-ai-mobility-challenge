@@ -6,10 +6,20 @@
 #include <stdlib.h>
 #include <dirent.h>
 #include <time.h>
+#include <errno.h>
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "cJSON.h"
 
 static const char *TAG = "session";
+
+/* AIのタスク（読み・保存）とTelegramのタスク（/reset）が同時に触るので守る */
+static SemaphoreHandle_t s_lock;
+static uint32_t s_generation;
+
+static void lock(void)   { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
+static void unlock(void) { if (s_lock) xSemaphoreGive(s_lock); }
 
 static void session_path(const char *chat_id, char *buf, size_t size)
 {
@@ -18,11 +28,13 @@ static void session_path(const char *chat_id, char *buf, size_t size)
 
 esp_err_t session_mgr_init(void)
 {
+    if (!s_lock) s_lock = xSemaphoreCreateMutex();
+    if (!s_lock) return ESP_ERR_NO_MEM;
     ESP_LOGI(TAG, "Session manager initialized at %s", MIMI_SPIFFS_SESSION_DIR);
     return ESP_OK;
 }
 
-esp_err_t session_append(const char *chat_id, const char *role, const char *content)
+static esp_err_t append_locked(const char *chat_id, const char *role, const char *content)
 {
     char path[64];
     session_path(chat_id, path, sizeof(path));
@@ -50,7 +62,36 @@ esp_err_t session_append(const char *chat_id, const char *role, const char *cont
     return ESP_OK;
 }
 
-esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, int max_msgs)
+esp_err_t session_append(const char *chat_id, const char *role, const char *content)
+{
+    lock();
+    esp_err_t err = append_locked(chat_id, role, content);
+    unlock();
+    return err;
+}
+
+uint32_t session_generation(void)
+{
+    lock();
+    uint32_t gen = s_generation;
+    unlock();
+    return gen;
+}
+
+esp_err_t session_append_turn(const char *chat_id, uint32_t gen,
+                              const char *user, const char *assistant)
+{
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    lock();
+    if (gen == s_generation) {
+        err = append_locked(chat_id, "user", user);
+        if (err == ESP_OK) err = append_locked(chat_id, "assistant", assistant);
+    }
+    unlock();
+    return err;
+}
+
+static esp_err_t history_json_locked(const char *chat_id, char *buf, size_t size, int max_msgs)
 {
     char path[64];
     session_path(chat_id, path, sizeof(path));
@@ -125,16 +166,33 @@ esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, 
     return ESP_OK;
 }
 
+esp_err_t session_get_history_json(const char *chat_id, char *buf, size_t size, int max_msgs)
+{
+    lock();
+    esp_err_t err = history_json_locked(chat_id, buf, size, max_msgs);
+    unlock();
+    return err;
+}
+
 esp_err_t session_clear(const char *chat_id)
 {
     char path[64];
     session_path(chat_id, path, sizeof(path));
 
-    if (remove(path) == 0) {
-        ESP_LOGI(TAG, "Session %s cleared", chat_id);
+    lock();
+    s_generation++;
+    errno = 0;
+    int rc = remove(path);
+    int e = errno;
+    unlock();
+
+    if (rc == 0) {
+        ESP_LOGI(TAG, "Session cleared");
         return ESP_OK;
     }
-    return ESP_ERR_NOT_FOUND;
+    if (e == ENOENT) return ESP_ERR_NOT_FOUND;
+    ESP_LOGE(TAG, "Cannot clear session (errno %d)", e);
+    return ESP_FAIL;
 }
 
 void session_list(void)

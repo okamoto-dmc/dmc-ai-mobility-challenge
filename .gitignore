@@ -17,3 +17,7 @@
 *.swp
 .vscode/
 .idea/
+
+# HTTPSの鍵・証明書（ロボットごとに端末内で作る。共通の鍵をリポジトリに入れない）
+**/rc_key.pem
+**/rc_cert.pem

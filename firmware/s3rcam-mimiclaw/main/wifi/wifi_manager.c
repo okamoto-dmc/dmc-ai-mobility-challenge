@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_netif.h"
+#include "esp_mac.h"
 #include "nvs_flash.h"
 #include "nvs.h"
 
@@ -38,7 +39,8 @@ static void event_handler(void *arg, esp_event_base_t event_base,
                           int32_t event_id, void *event_data)
 {
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        /* 初期設定ページを開いている間は、前に保存されたWi-Fiへつなぎに行かない */
+        if (s_reconnect_enabled) esp_wifi_connect();
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         s_connected = false;
         wifi_event_sta_disconnected_t *disc = (wifi_event_sta_disconnected_t *)event_data;
@@ -71,12 +73,27 @@ static void event_handler(void *arg, esp_event_base_t event_base,
     }
 }
 
+const char *wifi_manager_get_robot_name(void)
+{
+    static char name[32];
+    if (!name[0]) {
+        uint8_t mac[6] = {0};
+        esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+        snprintf(name, sizeof(name), "%s%02X%02X", MIMI_ONBOARD_AP_PREFIX, mac[4], mac[5]);
+    }
+    return name;
+}
+
 esp_err_t wifi_manager_init(void)
 {
     s_wifi_event_group = xEventGroupCreate();
 
     ESP_ERROR_CHECK(esp_netif_init());
-    esp_netif_create_default_wifi_sta();
+    esp_netif_t *sta = esp_netif_create_default_wifi_sta();
+    /* 既定のホスト名は全台 "espressif"。同じWiFiに複数台いるとルータの一覧で見分けられず、
+     * 名前の重複を嫌うルータもあるため、1台ごとに違う名前を名乗る。 */
+    esp_err_t he = esp_netif_set_hostname(sta, wifi_manager_get_robot_name());
+    ESP_LOGI(TAG, "Robot name: %s (hostname: %s)", wifi_manager_get_robot_name(), esp_err_to_name(he));
 
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -136,12 +153,18 @@ esp_err_t wifi_manager_start(void)
      * 2.4GHz混雑時はESP32→ルーターのuplinkが律速になるため出力を上げる。 */
     esp_wifi_set_max_tx_power(80);
 
-    /* 弱電界対策: 11B専用モード（DSSS変調）。
-     * RSSI -70dBm台では OFDM(11g/n) の復調が破綻しパケットロスが激増するが、
-     * 11B(DSSS)は -85dBm 程度まで動作可能で大幅にロバスト。
-     * 実効スループットは ~500KB/s に落ちるが QVGA/VGAストリームには十分。 */
-    esp_err_t pr = esp_wifi_set_protocol(WIFI_IF_STA, WIFI_PROTOCOL_11B);
-    ESP_LOGI(TAG, "WiFi protocol -> 11B only (robust mode): %s", esp_err_to_name(pr));
+    /* ★スループット優先: 11b/g/n を許可する。
+     * 11B専用(DSSS)は弱電界(-85dBm程度まで)に強い代わりに実効 ~500KB/s が上限で、
+     * VGAストリーム(1フレーム約22KB)を20fpsで流すのに必要な ~434KB/s を賄えず
+     * 送信が律速になる（実測: 11B専用時のストリーム実効は約200KB/s）。
+     * 11n を許可すると余裕が生まれ、VGAでも送信がボトルネックから外れる。
+     *
+     * ⚠️ トレードオフ: 弱電界(RSSI -70dBm台)では OFDM(11g/n) の復調が破綻して
+     *    パケットロスが激増する。会場の電波が弱く不安定なら、下の行を
+     *    WIFI_PROTOCOL_11B 単独に戻すこと（FPSは犠牲になるがリンクは頑丈になる）。 */
+    esp_err_t pr = esp_wifi_set_protocol(WIFI_IF_STA,
+                                         WIFI_PROTOCOL_11B | WIFI_PROTOCOL_11G | WIFI_PROTOCOL_11N);
+    ESP_LOGI(TAG, "WiFi protocol -> 11b/g/n (throughput mode): %s", esp_err_to_name(pr));
 
     return ESP_OK;
 }

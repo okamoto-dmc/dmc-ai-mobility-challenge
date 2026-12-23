@@ -1,9 +1,15 @@
 #include "telegram_bot.h"
 #include "telegram_owner.h"
+#include "telegram_cmd.h"
 #include "mimi_config.h"
 #include "bus/message_bus.h"
 #include "proxy/http_proxy.h"
+#include "wifi/wifi_manager.h"
 #include "telemetry.h"
+#include "llm/llm_models.h"
+#include "llm/llm_proxy.h"
+#include "setup_server.h"
+#include "memory/session_mgr.h"
 
 #include <string.h>
 #include <stdlib.h>
@@ -47,6 +53,14 @@ static SemaphoreHandle_t s_owner_lock = NULL;
  * old /start (sent before the real owner set up the robot) cannot claim it. */
 static volatile bool s_backlog_checked = false;
 static bool s_draining = false;
+
+/* 同じトークンを2台以上で使うと、Telegramは片方の getUpdates を 409 で切り、メッセージは
+ * どちらか一方にしか届かない＝どのロボットが動くか決まらない。409が続いたら指示を実行しない。
+ * 再起動直後などの単発の409は正常なので、回数で判定する。 */
+#define TG_CONFLICT_HITS       5
+#define TG_CONFLICT_WINDOW_US  (60LL * 1000 * 1000)
+static int     s_conflict_hits = 0;
+static int64_t s_conflict_last_us = 0;
 
 /* HTTP response accumulator */
 typedef struct {
@@ -573,6 +587,124 @@ static void try_attach_photo(cJSON *photo_arr, mimi_msg_t *msg)
     ESP_LOGI(TAG, "Photo attached to message (base64 %d bytes)", (int)strlen(b64));
 }
 
+static bool tg_conflict_active(void)
+{
+    return s_conflict_hits >= TG_CONFLICT_HITS &&
+           (esp_timer_get_time() - s_conflict_last_us) < TG_CONFLICT_WINDOW_US;
+}
+
+static void tg_note_conflict(void)
+{
+    int64_t now = esp_timer_get_time();
+    if (now - s_conflict_last_us >= TG_CONFLICT_WINDOW_US) s_conflict_hits = 0;
+    s_conflict_last_us = now;
+    if (s_conflict_hits < TG_CONFLICT_HITS && ++s_conflict_hits == TG_CONFLICT_HITS) {
+        ESP_LOGE(TAG, "This bot token is also used by another robot/program (HTTP 409). "
+                      "Use one bot per robot. Telegram commands are refused until it stops.");
+    }
+}
+
+/* ── AIを使わないコマンド（/model /settings）──────────────────── */
+
+static esp_err_t send_message_impl(const char *chat_id, const char *text, bool record);
+
+#define PORTAL_HINT \
+    "電源を「入れて3秒待って切る」を2回くり返し、3回目は入れたままにすると、" \
+    "最初と同じ設定用Wi-Fi（%s）が出ます。"
+
+static void cmd_model(const char *chat_id, const char *arg)
+{
+    char cur[LLM_MODEL_ID_MAX];
+    char out[768];
+    int n = 0;
+
+    if (arg[0]) {
+        const char *id = llm_model_pick(arg);
+        if (id) {
+            esp_err_t err = llm_set_model(id);
+            if (err == ESP_OK) {
+                snprintf(out, sizeof(out), "✅ AIモデルを %s に変えました。次のメッセージから使います。", id);
+            } else {
+                snprintf(out, sizeof(out), "⚠️ 保存できませんでした。ロボットの電源を入れ直して、もう一度試してください。");
+            }
+            send_message_impl(chat_id, out, true);
+            return;
+        }
+        n = snprintf(out, sizeof(out), "⚠️ そのモデルは一覧にありません。\n\n");
+    }
+
+    llm_get_model(cur, sizeof(cur));
+    size_t count = 0;
+    const llm_model_info_t *m = llm_models_list(&count);
+    n += snprintf(out + n, sizeof(out) - n, "今のAIモデル: %s\n\n変えるときは、下の青い文字をタップしてください。\n", cur);
+    for (size_t i = 0; i < count && n < (int)sizeof(out); i++) {
+        n += snprintf(out + n, sizeof(out) - n, "\n/model%u %s%s\n%s\n",
+                      (unsigned)(i + 1), m[i].name,
+                      strcmp(cur, m[i].id) == 0 ? "（今はこれ）" : "", m[i].note);
+    }
+    send_message_impl(chat_id, out, true);
+}
+
+static void cmd_settings(const char *chat_id)
+{
+    char model[LLM_MODEL_ID_MAX];
+    char url[128];
+    const size_t cap = 2048;
+    char *out = malloc(cap);      /* 日本語で1KBを超えるのでスタックに置かない */
+    if (!out) return;
+    const char *robot = wifi_manager_get_robot_name();
+    llm_get_model(model, sizeof(model));
+
+    int n = snprintf(out, cap,
+        "⚙️ %s の設定\nAIモデル: %s\nAIキー: %s\n\n"
+        "■ AIモデルを変える\n/model をタップしてください。\n\n"
+        "■ AIキーやTelegramのトークンを変える\n",
+        robot, model, llm_has_api_key() ? "入っています" : "入っていません");
+    if (setup_issue_link(url, sizeof(url))) {
+        n += snprintf(out + n, cap - n,
+            "%s\n"
+            "⚠️ ここでタップすると、白いページのままになります。"
+            "リンクを長押ししてコピーし、Safari（AndroidはChrome）に貼り付けて開いてください。\n"
+            "・ロボットと同じWi-Fiにつないで、10分以内に開きます。\n"
+            "・警告が出たら「詳細」から進みます。\n"
+            "・このリンクは人に送らないでください。\n\n", url);
+        memset(url, 0, sizeof(url));
+    } else {
+        n += snprintf(out + n, cap - n, "今は設定ページを開けません。下の方法を使ってください。\n\n");
+    }
+    n += snprintf(out + n, cap - n, "■ ダッシュボード\nhttp://%s/\n\n", wifi_manager_get_ip());
+    snprintf(out + n, cap - n, "■ Wi-Fiを変える、設定ページを開けない\n" PORTAL_HINT, robot);
+    send_message_impl(chat_id, out, false);
+    memset(out, 0, cap);
+    free(out);
+}
+
+
+static void cmd_reset(const char *chat_id)
+{
+    esp_err_t err = session_clear(chat_id);
+    if (err == ESP_OK || err == ESP_ERR_NOT_FOUND) {   /* NOT_FOUND = もともと履歴が無い */
+        telegram_send_message(chat_id,
+            "🧹 会話をリセットしました。ここからは新しい会話です。\n"
+            "「うちのやり方」（SOUL.md）と、ロボットが自分で書いたメモ（MEMORY.md）は残っています。");
+    } else {
+        telegram_send_message(chat_id,
+            "⚠️ 会話をリセットできませんでした。電源を入れ直して、もう一度 /reset を送ってください。");
+    }
+}
+
+/* 処理したら true（AIには渡さない） */
+static bool handle_local_command(const char *chat_id, const char *text)
+{
+    const char *arg;
+    switch (tg_cmd_parse(text, &arg)) {
+    case TG_CMD_MODEL:    cmd_model(chat_id, arg); return true;
+    case TG_CMD_SETTINGS: cmd_settings(chat_id);   return true;
+    case TG_CMD_RESET:    cmd_reset(chat_id);      return true;
+    default:              return false;
+    }
+}
+
 /* Returns the number of updates in the response, or -1 if it was not a
  * valid getUpdates result. */
 static int process_updates(const char *json_str)
@@ -582,6 +714,8 @@ static int process_updates(const char *json_str)
 
     cJSON *ok = cJSON_GetObjectItem(root, "ok");
     if (!cJSON_IsTrue(ok)) {
+        cJSON *code = cJSON_GetObjectItem(root, "error_code");
+        if (cJSON_IsNumber(code) && code->valueint == 409) tg_note_conflict();
         cJSON_Delete(root);
         return -1;
     }
@@ -677,6 +811,21 @@ static int process_updates(const char *json_str)
             }
             continue;
         }
+
+        if (tg_conflict_active() && chat_type_str && strcmp(chat_type_str, "private") == 0) {
+            char owner[TG_OWNER_ID_MAX];
+            if (!telegram_get_owner(owner, sizeof(owner)) || strcmp(owner, chat_id_str) == 0) {
+                char warn[640];
+                snprintf(warn, sizeof(warn),
+                    "⚠️ 指示は実行していません（受信: %s）。\n"
+                    "このボットのトークンが、ほかのロボットでも使われています。どのロボットが動くか決められません。\n"
+                    "ロボット1台につき1つ、BotFatherで別のボットを作り、それぞれのトークンを入れてください。"
+                    "直したあと、1分ほど待ってから送り直してください。",
+                    wifi_manager_get_robot_name());
+                telegram_send_message(chat_id_str, warn);
+                continue;
+            }
+        }
         owner_lock();
         tg_owner_action_t action = tg_owner_decide(&s_owner_state, chat_id_str, chat_type_str,
                                                    has_text ? text->valuestring
@@ -686,10 +835,19 @@ static int process_updates(const char *json_str)
         if (action == TG_OWNER_CLAIMED) {
             owner_save_nvs(chat_id_str);
             ESP_LOGW(TAG, "Telegram owner registered: chat %s", chat_id_str);
-            telegram_send_message(chat_id_str,
-                "✅ 登録しました。このロボットは、これからはこのチャットのメッセージだけに応答します。\n"
-                "持ち主を変えるときは、シリアルで `tg_owner_reset` を実行するか、"
-                "設定ページの「Telegramの持ち主をリセット」を使ってください。");
+            char hello[896];
+            snprintf(hello, sizeof(hello),
+                "✅ 登録しました。このロボット（%s）は、これからはこのチャットのメッセージだけに応答します。\n"
+                "ダッシュボード: http://%s/\n"
+                "操縦ページ: http://%s/rc\n"
+                "（SafariやChromeで開いてください）\n"
+                "AIモデルを変える: /model\n"
+                "AIキーなどの設定: /settings\n"
+                "会話を最初からやり直す: /reset\n"
+                "持ち主を変えるときは、電源を3回入れて出る設定画面で"
+                "「Telegramの持ち主をリセット」を選びます（出し方は /settings）。",
+                wifi_manager_get_robot_name(), wifi_manager_get_ip(), wifi_manager_get_ip());
+            telegram_send_message(chat_id_str, hello);
             continue;
         }
         if (action == TG_OWNER_NEED_START) {
@@ -720,6 +878,8 @@ static int process_updates(const char *json_str)
                  uid, msg_id_val, chat_id_str,
                  has_photo ? " [+photo]" : "",
                  body_text);
+
+        if (has_text && handle_local_command(chat_id_str, text->valuestring)) continue;
 
         /* Push to inbound bus */
         mimi_msg_t msg = {0};
@@ -874,7 +1034,8 @@ esp_err_t telegram_bot_start(void)
     return (ret == pdPASS) ? ESP_OK : ESP_FAIL;
 }
 
-esp_err_t telegram_send_message(const char *chat_id, const char *text)
+/* record=false: 設定リンクなど、ダッシュボードの「最後のメッセージ」に出してはいけないもの */
+static esp_err_t send_message_impl(const char *chat_id, const char *text, bool record)
 {
     if (s_bot_token[0] == '\0') {
         ESP_LOGW(TAG, "Cannot send: no bot token");
@@ -919,7 +1080,7 @@ esp_err_t telegram_send_message(const char *chat_id, const char *text)
         }
 
         ESP_LOGI(TAG, "Sending telegram chunk to %s (%d bytes)", chat_id, (int)chunk);
-        if (offset == 0) telemetry_set_msg_out(text);  // record once per message
+        if (offset == 0 && record) telemetry_set_msg_out(text);  // record once per message
         char *resp = tg_api_call("sendMessage", json_str);
         free(json_str);
 
@@ -981,6 +1142,11 @@ esp_err_t telegram_send_message(const char *chat_id, const char *text)
     }
 
     return all_ok ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t telegram_send_message(const char *chat_id, const char *text)
+{
+    return send_message_impl(chat_id, text, true);
 }
 
 /* ── sendPhoto via multipart/form-data ────────────────────────── */

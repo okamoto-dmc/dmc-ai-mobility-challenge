@@ -8,6 +8,7 @@
 #include "esp_heap_caps.h"
 #include "esp_spiffs.h"
 #include "nvs_flash.h"
+#include "nvs.h"
 #include "tools/tool_tof.h"
 #include "vision/course_preview.h"
 
@@ -33,6 +34,8 @@
 #include "telemetry.h"
 #include "dashboard_server.h"
 #include "cam_stream_server.h"
+#include "rc_server.h"
+#include "setup_check.h"
 #include "sensors/imu_mpu6886.h"
 
 static const char *TAG = "mimi";
@@ -46,6 +49,48 @@ static esp_err_t init_nvs(void)
         ret = nvs_flash_init();
     }
     return ret;
+}
+
+/* ── 電源を素早く3回入れ直したら、初期設定ページを開く ──────────
+ * Telegramのトークンを間違えたときなど、Telegramから直せない場合の入口。
+ * 起動のたびに回数を1つ増やして保存し、QUICK_BOOT_MS 動き続けたら0に戻す。 */
+#define QUICK_BOOT_MS   8000
+#define QUICK_BOOT_NS   "boot_cfg"
+#define QUICK_BOOT_KEY  "quick"
+
+static void quick_boot_save(uint8_t n)
+{
+    nvs_handle_t nvs;
+    if (nvs_open(QUICK_BOOT_NS, NVS_READWRITE, &nvs) != ESP_OK) return;
+    nvs_set_u8(nvs, QUICK_BOOT_KEY, n);
+    nvs_commit(nvs);
+    nvs_close(nvs);
+}
+
+static void quick_boot_clear_task(void *arg)
+{
+    (void)arg;
+    vTaskDelay(pdMS_TO_TICKS(QUICK_BOOT_MS));
+    quick_boot_save(0);
+    vTaskDelete(NULL);
+}
+
+static bool quick_boot_wants_setup(void)
+{
+    uint8_t prev = 0, next = 0;
+    nvs_handle_t nvs;
+    if (nvs_open(QUICK_BOOT_NS, NVS_READONLY, &nvs) == ESP_OK) {
+        nvs_get_u8(nvs, QUICK_BOOT_KEY, &prev);
+        nvs_close(nvs);
+    }
+    bool open_setup = setup_quick_boot(prev, esp_reset_reason() == ESP_RST_POWERON, &next);
+    if (next != prev) quick_boot_save(next);
+
+    if (next != 0 &&
+        xTaskCreate(quick_boot_clear_task, "quick_boot", 4096, NULL, tskIDLE_PRIORITY + 1, NULL) != pdPASS) {
+        quick_boot_save(0);   /* 数え続けて勝手に設定ページへ入らないようにする */
+    }
+    return open_setup;
 }
 
 static esp_err_t init_spiffs(void)
@@ -127,6 +172,7 @@ void app_main(void)
 
     /* Phase 1: Core infrastructure */
     ESP_ERROR_CHECK(init_nvs());
+    const bool force_setup = quick_boot_wants_setup();
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     ESP_ERROR_CHECK(init_spiffs());
 
@@ -184,7 +230,12 @@ void app_main(void)
     ESP_ERROR_CHECK(serial_cli_init());
 
     /* Start WiFi */
-    esp_err_t wifi_err = wifi_manager_start();
+    esp_err_t wifi_err = ESP_ERR_NOT_FOUND;
+    if (force_setup) {
+        ESP_LOGW(TAG, "電源が素早く%d回入れ直された → 初期設定ページを開く", SETUP_QUICK_BOOTS);
+    } else {
+        wifi_err = wifi_manager_start();
+    }
     bool wifi_ok = false;
     if (wifi_err == ESP_OK) {
         ESP_LOGI(TAG, "Scanning nearby APs on boot...");
@@ -238,6 +289,12 @@ void app_main(void)
             if (cam_err != ESP_OK) {
                 ESP_LOGW(TAG, "Cam stream server failed to start (%s), continuing without it",
                          esp_err_to_name(cam_err));
+            }
+            /* スマホRCアプリ用HTTPS(443)。傾き操作に必須。失敗してもHTTP版RC(/rc)は使える */
+            esp_err_t rc_err = rc_https_start();
+            if (rc_err != ESP_OK) {
+                ESP_LOGW(TAG, "RC HTTPS server failed to start (%s), continuing without it",
+                         esp_err_to_name(rc_err));
             }
         }
 

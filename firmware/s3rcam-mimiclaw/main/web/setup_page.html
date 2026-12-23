@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ロボットの設定</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;background:#f5f5f5;color:#222;margin:0 auto;padding:16px;max-width:520px;line-height:1.6}
+h1{font-size:1.3em;margin:8px 0 2px}
+#name{color:#555;margin:0 0 12px}
+.card{background:#fff;border-radius:12px;padding:14px 16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.card h2{font-size:1em;margin:0 0 6px}
+.hint{font-size:.85em;color:#555;margin:6px 0 0}
+label.m{display:block;padding:10px;border:1px solid #ccc;border-radius:8px;margin:8px 0}
+label.m small{display:block;color:#555;margin-left:1.7em}
+input[type=text],input[type=password]{width:100%;padding:12px;border:1px solid #999;border-radius:8px;font-size:16px}
+button{width:100%;padding:14px;border:0;border-radius:8px;background:#1a56c4;color:#fff;font-size:1.05em;font-weight:600;margin-top:8px}
+button:disabled{background:#999}
+#msg{white-space:pre-line;font-weight:600;margin:12px 0}
+#msg.ng{color:#b00020}#msg.ok{color:#0a6b2d}
+</style>
+</head>
+<body>
+<h1>ロボットの設定</h1>
+<p id="name"></p>
+<p id="msg" role="status">読み込んでいます…</p>
+<form id="f" hidden autocomplete="off">
+<div class="card"><h2>AIモデル</h2><div id="models"></div></div>
+<div class="card"><h2>AIキー</h2>
+<input id="api_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="sk-ant-...">
+<p class="hint" id="keyhint"></p></div>
+<div class="card"><h2>Telegramボットのトークン</h2>
+<input id="tg_token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="123456789:ABC...">
+<p class="hint">変えないときは空のままにしてください。変えるとロボットが再起動し、新しいボットに /start を送って登録し直します。</p></div>
+<button id="save">保存する</button>
+</form>
+<script>
+(function(){
+'use strict';
+var $=function(i){return document.getElementById(i)};
+var k=location.hash.slice(1);
+var ERR={
+ link:'このリンクは使えません（10分たったか、もう使い終わっています）。\nTelegramで /settings と送り、新しいリンクを開いてください。',
+ model:'モデルを選び直してください。',
+ api_key:'AIキーの形が正しくありません。「sk-ant-」で始まる文字を、全部コピーして貼り付けてください。',
+ tg_token:'トークンの形が正しくありません。BotFatherから届いた「数字:英数字」を、全部コピーして貼り付けてください。',
+ nvs:'ロボットに保存できませんでした。電源を入れ直して、もう一度試してください。'
+};
+function msg(t,c){$('msg').textContent=t;$('msg').className=c||''}
+function post(path,data){
+ data.k=k;
+ return fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)})
+  .then(function(r){if(!r.ok)throw 0;return r.json()});
+}
+function offline(){msg('ロボットにつながりません。スマホやパソコンを、ロボットと同じWi-Fiにつないでください。','ng')}
+function radio(m,cur){
+ var l=document.createElement('label');l.className='m';
+ var i=document.createElement('input');i.type='radio';i.name='model';i.value=m.id;i.checked=m.id===cur;
+ var s=document.createElement('small');s.textContent=m.note;
+ l.appendChild(i);l.appendChild(document.createTextNode(' '+m.name));l.appendChild(s);
+ $('models').appendChild(l);
+}
+addEventListener('hashchange',function(){location.reload()});
+post('/setup/info',{}).then(function(d){
+ if(!d.ok){msg(ERR[d.error]||ERR.link,'ng');return}
+ $('name').textContent=d.name;
+ d.models.forEach(function(m){radio(m,d.model)});
+ if(!d.models.some(function(m){return m.id===d.model}))radio({id:d.model,name:d.model,note:'今の設定（一覧にないモデル）'},d.model);
+ $('keyhint').textContent=d.key_set?'今のAIキーは保存されています。変えないときは空のままにしてください。':'まだAIキーが入っていません。';
+ $('f').hidden=false;msg('');
+}).catch(offline);
+$('f').addEventListener('submit',function(ev){
+ ev.preventDefault();
+ var r=document.querySelector('input[name=model]:checked');
+ $('save').disabled=true;msg('保存しています…');
+ post('/setup/save',{model:r?r.value:'',api_key:$('api_key').value,tg_token:$('tg_token').value}).then(function(d){
+  if(!d.ok){$('save').disabled=false;msg(ERR[d.error]||'保存できませんでした。','ng');return}
+  $('f').hidden=true;$('api_key').value='';$('tg_token').value='';
+  msg(d.restart?'保存しました。ロボットが再起動します。\n1分ほど待ってから、新しいボットに /start を送ってください。'
+   :'保存しました。\nTelegramで「こんにちは」と送って、返事が来るか確かめてください。','ok');
+ }).catch(function(){$('save').disabled=false;offline()});
+});
+})();
+</script>
+</body>
+</html>

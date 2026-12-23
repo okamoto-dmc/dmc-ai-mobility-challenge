@@ -26,7 +26,7 @@ static const char *TAG = "preview";
 #define SCALE_SHARP     68    /* 遠方でライン喪失=急カーブ: 32%減速 */
 #define SCALE_NEUTRAL  100    /* 不明: 純粋ライントレース */
 
-/* 最大 SVGA(800x600) の 1/4 = 200x150 RGB888 */
+/* 最大 VGA(640x480) の 1/4 = 160x120 RGB888（マージン込みで200x152を確保） */
 #define OUT_W_MAX 200
 #define OUT_H_MAX 152
 #define OUT_BUF_SIZE (OUT_W_MAX * OUT_H_MAX * 3)

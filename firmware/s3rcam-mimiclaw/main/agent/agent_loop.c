@@ -26,6 +26,11 @@ static const char *TAG = "agent";
  * Returns a cJSON array with text and tool_use blocks. */
 static cJSON *build_assistant_content(const llm_response_t *resp)
 {
+    /* 受け取ったブロックをそのまま返す（thinkingブロックを落とさない） */
+    if (resp->content) {
+        return cJSON_Duplicate(resp->content, 1);
+    }
+
     cJSON *content = cJSON_CreateArray();
 
     /* Text block */
@@ -258,6 +263,7 @@ static void agent_loop_task(void *arg)
         ESP_LOGI(TAG, "LLM turn context: channel=%s chat_id=%s", msg.channel, msg.chat_id);
 
         /* 2. Load session history into cJSON array */
+        const uint32_t session_gen = session_generation();
         session_get_history_json(msg.chat_id, history_json,
                                  MIMI_LLM_STREAM_BUF_SIZE, MIMI_AGENT_MAX_HISTORY);
 
@@ -301,6 +307,7 @@ static void agent_loop_task(void *arg)
 
         /* 4. ReAct loop */
         char *final_text = NULL;
+        char error_text[LLM_ERROR_TEXT_MAX] = {0};
         int iteration = 0;
         bool sent_working_status = false;
 
@@ -328,6 +335,7 @@ static void agent_loop_task(void *arg)
 
             if (err != ESP_OK) {
                 ESP_LOGE(TAG, "LLM call failed: %s", esp_err_to_name(err));
+                strlcpy(error_text, resp.error_text, sizeof(error_text));
                 break;
             }
 
@@ -340,6 +348,7 @@ static void agent_loop_task(void *arg)
                 err = llm_chat_tools(system_prompt, messages, tools_json, &resp);
                 if (err != ESP_OK) {
                     ESP_LOGE(TAG, "LLM retry call failed: %s", esp_err_to_name(err));
+                    strlcpy(error_text, resp.error_text, sizeof(error_text));
                     break;
                 }
             }
@@ -348,6 +357,8 @@ static void agent_loop_task(void *arg)
                 /* Normal completion — save final text and break */
                 if (resp.text && resp.text_len > 0) {
                     final_text = strdup(resp.text);
+                } else {
+                    strlcpy(error_text, resp.error_text, sizeof(error_text));
                 }
                 llm_response_free(&resp);
                 break;
@@ -374,16 +385,21 @@ static void agent_loop_task(void *arg)
 
         cJSON_Delete(messages);
 
+        if (!final_text && !error_text[0]) {
+            llm_error_describe(iteration >= MIMI_AGENT_MAX_TOOL_ITER ? LLM_FAIL_TOO_MANY_STEPS
+                                                                     : LLM_FAIL_EMPTY,
+                               0, NULL, NULL, error_text, sizeof(error_text));
+        }
+
         /* 5. Send response */
         if (final_text && final_text[0]) {
             /* Save to session (only user text + final assistant text) */
-            esp_err_t save_user = session_append(msg.chat_id, "user", msg.content);
-            esp_err_t save_asst = session_append(msg.chat_id, "assistant", final_text);
-            if (save_user != ESP_OK || save_asst != ESP_OK) {
-                ESP_LOGW(TAG, "Session save failed for chat %s (user=%s, assistant=%s)",
-                         msg.chat_id,
-                         esp_err_to_name(save_user),
-                         esp_err_to_name(save_asst));
+            esp_err_t save = session_append_turn(msg.chat_id, session_gen, msg.content, final_text);
+            if (save == ESP_ERR_INVALID_STATE) {
+                ESP_LOGI(TAG, "Session was reset during this turn; not saved");
+            } else if (save != ESP_OK) {
+                ESP_LOGW(TAG, "Session save failed for chat %s (%s)",
+                         msg.chat_id, esp_err_to_name(save));
             } else {
                 ESP_LOGI(TAG, "Session saved for chat %s", msg.chat_id);
             }
@@ -407,7 +423,7 @@ static void agent_loop_task(void *arg)
             mimi_msg_t out = {0};
             strncpy(out.channel, msg.channel, sizeof(out.channel) - 1);
             strncpy(out.chat_id, msg.chat_id, sizeof(out.chat_id) - 1);
-            out.content = strdup("Sorry, I encountered an error.");
+            out.content = strdup(error_text);
             if (out.content) {
                 if (message_bus_push_outbound(&out) != ESP_OK) {
                     ESP_LOGW(TAG, "Outbound queue full, drop error response");

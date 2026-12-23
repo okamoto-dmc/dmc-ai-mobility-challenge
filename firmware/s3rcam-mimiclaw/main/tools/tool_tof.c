@@ -40,7 +40,17 @@ static void tof_polling_task(void *arg) {
     for (;;) {
         uint16_t mm = 0;
         esp_err_t err = bridge_get_tof(&mm);
-        if (err == ESP_OK) {
+        /* telemetry tof_mm の意味づけ（ダッシュボード表示と対応）:
+         *    >=0   … 実測距離[mm]
+         *    -1    … センサー検出不可（未接続・故障・ブリッジ通信不可）→ "---"
+         *    -2    … センサーは動作中だが視野内に対象なし（測定値なし）→ "***"
+         * -1と-2を分けることで、現場で「壊れている」のか「何も無いだけ」なのかを
+         * 表示だけで判別できるようにしている。 */
+        if (err == ESP_OK && mm == TOF_RAW_NO_TARGET) {
+            telemetry_set_tof(-2);
+            if (log_interval++ % 5 == 0)
+                ESP_LOGI(TAG, "tof: 対象なし(センサーは動作中)");
+        } else if (err == ESP_OK) {
             telemetry_set_tof((int)mm);
             if (log_interval++ % 5 == 0)
                 ESP_LOGI(TAG, "tof=%u mm", (unsigned)mm);
@@ -49,6 +59,13 @@ static void tof_polling_task(void *arg) {
             if (log_interval++ % 3 == 0)
                 ESP_LOGW(TAG, "bridge_get_tof failed: %s", esp_err_to_name(err));
         }
+
+        /* 2台目ToF（上段/VL53L0X）。tof_mm と同じ -1/-2 の規約で反映する。 */
+        uint16_t mm2 = 0;
+        esp_err_t err2 = bridge_get_tof2(&mm2);
+        if (err2 == ESP_OK && mm2 == TOF_RAW_NO_TARGET)      telemetry_set_tof2(-2);
+        else if (err2 == ESP_OK)                              telemetry_set_tof2((int)mm2);
+        else                                                  telemetry_set_tof2(-1);
 
         /* トライアル: M5Stack Chain ToF (UARTデイジーチェーン) を読んで telemetry に反映 */
         uint16_t chain_mm = 0;

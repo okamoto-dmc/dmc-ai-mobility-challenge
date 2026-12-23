@@ -45,9 +45,20 @@ void tool_robot_get_claw_angles(int *open_a, int *close_a);
  * VoiceS3R側は800ms更新が無ければ自動で100%に戻る（フェイルセーフ）。 */
 esp_err_t bridge_lf_speed(uint8_t scale_percent);
 
-/* VoiceS3R の Port B に接続された VL53L0X を UART CMD_GET_TOF (0xFE) 経由で読む。
- * tool_robot_init() の後に呼ぶこと。 */
+/* VoiceS3R に接続された ToF(VL53L1X) を UART CMD_GET_TOF (0xFE) 経由で読む。
+ * tool_robot_init() の後に呼ぶこと。
+ *
+ * 戻り値と *mm の意味（VoiceS3R側 TOF_VAL_* と対応。値を変える時は両方直すこと）:
+ *   ESP_OK              かつ *mm < TOF_RAW_NO_TARGET … 実測距離[mm]
+ *   ESP_OK              かつ *mm == TOF_RAW_NO_TARGET … センサーは動作中だが対象なし
+ *   ESP_ERR_NOT_FOUND   … センサー検出不可（未接続・故障・I2C応答なし） */
+#define TOF_RAW_NO_TARGET  0xFFFE
 esp_err_t bridge_get_tof(uint16_t *mm);
+
+/* 2台目ToF（上段/VL53L0X、ピンポン玉より背の高い障害物用）。
+ * 戻り値・*mm の規約は bridge_get_tof() と同じ。
+ * ⚠️ 1台目と同じI2Cアドレス(0x29)のため、VoiceS3R側で別ポート(別ピン)に接続が必要。 */
+esp_err_t bridge_get_tof2(uint16_t *mm);
 
 /* VoiceS3R 経由でラインセンサ(0x49)の生4バイト(4ch)を読む。buf4に4バイト書く。無応答時は各 0xFF。 */
 esp_err_t bridge_get_line(uint8_t *buf4);

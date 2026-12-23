@@ -233,7 +233,7 @@ All configuration is done exclusively through `mimi_secrets.h` at build time. Th
 | `MIMI_SECRET_WIFI_PASS`     | WiFi password                           |
 | `MIMI_SECRET_TG_TOKEN`      | Telegram Bot API token                  |
 | `MIMI_SECRET_API_KEY`       | Anthropic API key                       |
-| `MIMI_SECRET_MODEL`         | Model ID (default: claude-opus-4-6)     |
+| `MIMI_SECRET_MODEL`         | Model ID (default: claude-haiku-5-5)    |
 | `MIMI_SECRET_PROXY_HOST`    | HTTP proxy hostname/IP (optional)       |
 | `MIMI_SECRET_PROXY_PORT`    | HTTP proxy port (optional)              |
 | `MIMI_SECRET_SEARCH_KEY`    | Brave Search API key (optional)         |
@@ -285,7 +285,7 @@ Endpoint: `POST https://api.anthropic.com/v1/messages`
 Request format (Anthropic-native, non-streaming, with tools):
 ```json
 {
-  "model": "claude-opus-4-6",
+  "model": "claude-haiku-5-5",
   "max_tokens": 4096,
   "system": "<system prompt>",
   "tools": [

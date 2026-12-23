@@ -1,0 +1,502 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>DMC RC</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--card2:#1c2330;--bd:#2a3340;--tx:#e6edf3;--mut:#8b949e;
+--acc:#3fb0ff;--ok:#3fb950;--warn:#e3b341;--crit:#f85149}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:-apple-system,'Segoe UI',Roboto,'Hiragino Sans',sans-serif;background:var(--bg);color:var(--tx);
+font-size:15px;overscroll-behavior:none;touch-action:manipulation;-webkit-user-select:none;user-select:none;
+-webkit-touch-callout:none;-webkit-tap-highlight-color:transparent;
+padding:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right)) max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left))}
+.app{display:grid;gap:8px;max-width:1100px;margin:0 auto}
+/* 横持ち: 左=カメラ/状態  右=操作 */
+@media (orientation:landscape) and (max-height:520px){
+ .app{grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);grid-template-areas:"status ctl" "cam ctl" "cam sub";align-items:start}
+ #status{grid-area:status}#camwrap{grid-area:cam}#ctl{grid-area:ctl}#sub{grid-area:sub}
+}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:8px 10px}
+#status{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;font-size:.82em}
+.chip{display:flex;gap:5px;align-items:baseline;white-space:nowrap}
+.chip b{font-weight:600;font-variant-numeric:tabular-nums;font-family:ui-monospace,monospace}
+.chip span{color:var(--mut)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--crit);display:inline-block}
+.dot.ok{background:var(--ok)}.dot.lag{background:var(--warn)}
+.near b{color:var(--crit)}
+#rname{color:var(--acc)}
+#other{flex:1 0 100%;background:var(--crit);border-color:var(--crit);color:#1a0000;font-weight:700;padding:12px 8px;line-height:1.5}
+#camwrap{position:relative;background:#000;border-radius:10px;overflow:hidden;aspect-ratio:4/3;width:100%}
+#cam{width:100%;height:100%;object-fit:contain;display:block}
+#camoff{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#555}
+#camtog{position:absolute;right:6px;top:6px;background:#0008;color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:4px 10px;font-size:.8em}
+.tabs{display:flex;gap:6px;margin-bottom:8px}
+.tab{flex:1;padding:10px 0;border-radius:9px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);font-size:1em}
+.tab.on{background:var(--acc);border-color:var(--acc);color:#04121f;font-weight:700}
+#padbox{display:flex;justify-content:center;padding:4px 0}
+#pad{position:relative;width:min(56vw,230px);aspect-ratio:1;border-radius:50%;background:radial-gradient(circle,#1c2330 0,#151b25 70%);
+border:2px solid var(--bd);touch-action:none}
+#pad::before,#pad::after{content:"";position:absolute;background:var(--bd);opacity:.6}
+#pad::before{left:50%;top:8%;bottom:8%;width:1px}
+#pad::after{top:50%;left:8%;right:8%;height:1px}
+#knob{position:absolute;width:38%;height:38%;left:31%;top:31%;border-radius:50%;background:var(--acc);box-shadow:0 0 14px #3fb0ff66;
+pointer-events:none;transition:transform .06s}
+#pad.on #knob{transition:none}
+#hold{width:100%;min-height:150px;border-radius:14px;border:2px solid var(--ok);background:#12301c;color:#aef2bd;font-size:1.25em;font-weight:700;
+touch-action:none;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-align:center;padding:10px}
+#hold small{font-weight:400;font-size:.62em;color:#8fd3a0;line-height:1.4}
+#hold.on{background:var(--ok);color:#04210c}#hold.on small{color:#0a3a18}
+#hold[disabled]{opacity:.45;border-color:var(--bd);background:var(--card2);color:var(--mut)}
+#tiltmsg{font-size:.78em;color:var(--warn);margin-top:6px;line-height:1.5}
+#tiltmsg a{color:var(--acc)}
+.row{display:flex;gap:8px;margin-top:8px}
+.btn{flex:1;padding:14px 0;border-radius:10px;border:1px solid var(--bd);background:var(--card2);color:var(--tx);font-size:1em}
+.btn:active{filter:brightness(1.4)}
+.btn[disabled]{opacity:.4}
+#stop{flex:1.4;background:var(--crit);border-color:var(--crit);color:#1a0000;font-weight:800;font-size:1.15em}
+#out{font-family:ui-monospace,monospace;font-size:.78em;color:var(--mut);text-align:center;margin-top:6px}
+details{margin-top:2px}
+summary{cursor:pointer;color:var(--acc);padding:4px 0}
+.set{display:grid;grid-template-columns:7.5em 1fr 3.2em;gap:6px 8px;align-items:center;margin-top:6px;font-size:.88em}
+.set output{text-align:right;font-family:ui-monospace,monospace}
+input[type=range]{width:100%;accent-color:var(--acc);height:26px}
+label.chk{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:.88em}
+.help{font-size:.74em;color:var(--mut);line-height:1.7;margin-top:6px}
+kbd{background:var(--card2);border:1px solid var(--bd);border-radius:4px;padding:0 5px;font-family:ui-monospace,monospace}
+.hide{display:none!important}
+/* 傾き操作の案内画面（HTTPで開いたスマホ向け） */
+#gate{position:fixed;inset:0;z-index:10;background:var(--bg);overflow:auto;
+ padding:max(14px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom))}
+.gatebox{max-width:520px;margin:0 auto;display:flex;flex-direction:column;gap:12px}
+.gatebox h2{font-size:1.25em}
+.gatebox p,.gatebox li{line-height:1.7;font-size:.92em;color:var(--tx)}
+.gatebox ol{padding-left:1.3em;display:flex;flex-direction:column;gap:6px}
+.gatebox .note{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:10px 12px;color:var(--mut);font-size:.82em}
+.gatebox b{color:var(--acc)}
+a.btn{display:block;text-align:center;text-decoration:none;padding:16px 0}
+.btn.primary{background:var(--acc);border-color:var(--acc);color:#04121f;font-weight:800;font-size:1.1em}
+#tiltdiag{font-family:ui-monospace,monospace;font-size:.7em;color:var(--mut);margin-top:8px;line-height:1.6}
+</style>
+</head>
+<body>
+<div id="gate" class="hide">
+ <div class="gatebox">
+  <h2>&#128241; 傾き操作を使うには</h2>
+  <p>スマホの<b>傾きセンサーは、暗号化接続（HTTPS）の画面でしか使えません</b>（スマホの安全ルールです）。
+     下のボタンでHTTPS版を開いてください。</p>
+  <div class="note">ロボットの証明書は自分で作ったものなので、<b>初回だけ警告</b>が出ます。
+     ロボットの故障や危険ではありません。次の手順で進めてください。</div>
+  <ol id="gatesteps"></ol>
+  <a id="gatego" class="btn primary" href="#">傾き操作で開く（HTTPS）</a>
+  <button id="gateskip" class="btn" type="button">傾きは使わず、このまま操縦する</button>
+ </div>
+</div>
+<div class="app">
+
+<div id="status" class="card">
+ <button id="other" class="btn hide" type="button"></button>
+ <div class="chip"><b id="rname">--</b></div>
+ <div class="chip"><i id="dot" class="dot"></i><b id="conn">接続中…</b></div>
+ <div class="chip"><span>電池</span><b id="bat">--</b></div>
+ <div class="chip" id="c1"><span>ToF下</span><b id="tof">--</b></div>
+ <div class="chip" id="c2"><span>ToF上</span><b id="tof2">--</b></div>
+ <div class="chip"><span>RSSI</span><b id="rssi">--</b></div>
+</div>
+
+<div id="camwrap">
+ <img id="cam" alt="">
+ <div id="camoff">カメラOFF</div>
+ <button id="camtog" type="button">カメラ</button>
+</div>
+
+<div id="ctl" class="card">
+ <div class="tabs">
+  <button class="tab" id="tab-touch" type="button">タッチ</button>
+  <button class="tab" id="tab-tilt" type="button">傾き</button>
+ </div>
+
+ <div id="pane-touch">
+  <div id="padbox"><div id="pad"><div id="knob"></div></div></div>
+ </div>
+
+ <div id="pane-tilt" class="hide">
+  <button id="tiltEnable" class="btn" type="button" style="width:100%">傾きセンサーを有効にする</button>
+  <button id="hold" type="button" class="hide">押している間だけ走行
+   <small>押した瞬間の持ち方が基準です。<br>前に倒す＝前進 / 手前に倒す＝後退 / 右に倒す＝右 / 左に倒す＝左</small></button>
+  <div id="tiltmsg"></div>
+  <div id="tiltdiag"></div>
+ </div>
+
+ <div class="row">
+  <button id="clawO" class="btn" type="button">クロー開</button>
+  <button id="stop" class="btn" type="button">■ STOP</button>
+  <button id="clawC" class="btn" type="button">クロー閉</button>
+ </div>
+ <div id="out">停止中</div>
+</div>
+
+<div id="sub" class="card">
+ <details>
+  <summary>設定・キー操作</summary>
+  <div class="set">
+   <span>最大出力</span><input id="s-power" type="range" min="30" max="100" step="5"><output id="o-power"></output>
+   <span>旋回の強さ</span><input id="s-steer" type="range" min="40" max="150" step="10"><output id="o-steer"></output>
+   <span>傾きの感度</span><input id="s-range" type="range" min="10" max="40" step="1"><output id="o-range"></output>
+  </div>
+  <label class="chk"><input id="s-inv" type="checkbox">傾きの前後を反転する</label>
+  <div class="help">
+   <b>キーボード</b>:
+   <kbd>↑</kbd><kbd>W</kbd>前進 <kbd>↓</kbd><kbd>S</kbd>後退 <kbd>←</kbd><kbd>A</kbd>左 <kbd>→</kbd><kbd>D</kbd>右
+   <kbd>Space</kbd>停止 <kbd>O</kbd>クロー開 <kbd>C</kbd>クロー閉 <kbd>+</kbd><kbd>-</kbd>最大出力<br>
+   <b>傾き操作</b>は安全のため、画面の緑のボタンを押している間だけ走行します。<br>
+   通信が途切れる・画面が消える・アプリを切り替えると自動で停止します。
+  </div>
+ </details>
+</div>
+
+</div>
+
+<script>
+(function(){
+'use strict';
+
+/* ============================== 設定 ============================== */
+var DEF={power:60,steer:100,range:20,inv:false,mode:'touch',cam:true};
+var savedHasMode=false;
+var S=(function(){var o={};try{o=JSON.parse(localStorage.getItem('rcS')||'{}')||{};}catch(e){}
+  savedHasMode=('mode' in o);
+  var r={};for(var k in DEF)r[k]=(k in o)?o[k]:DEF[k];return r;})();
+function save(){try{localStorage.setItem('rcS',JSON.stringify(S));}catch(e){}}
+
+var MIN_PWM=28;      /* モーターが動き出す下限。実機で要調整 */
+var TILT_DZ=3;       /* 傾きの不感帯[deg] */
+var D2R=Math.PI/180,R2D=180/Math.PI;
+var $=function(id){return document.getElementById(id);};
+
+/* ============================== 入力状態 ============================== */
+var K={up:0,down:0,left:0,right:0};
+var joy={on:false,x:0,y:0};
+var tilt={n:0,perm:'未確認',seen:false,d:null,hold:false,ready:false,d0:null,right:null,ef:null,thr:0,str:0,asked:false};
+var estop=false;
+var robot='',other=false;   /* other: 前回と別のロボットにつながった（確認するまで走行しない） */
+
+function idle(){return !joy.on&&!tilt.hold&&!K.up&&!K.down&&!K.left&&!K.right;}
+
+/* ============================== 混合 ============================== */
+function clamp(x,a,b){return x<a?a:(x>b?b:x);}
+function toPwm(x){var a=Math.abs(x);if(a<0.02)return 0;
+  return Math.round((x<0?-1:1)*(MIN_PWM+(S.power-MIN_PWM)*Math.min(1,a)));}
+/* thr: 前進+ / str: 右+。旋回は左右輪の差動（右旋回＝左輪増・右輪減）。 */
+function mix(thr,str){
+  var k=S.steer/100,l=thr+str*k,r=thr-str*k;
+  var m=Math.max(1,Math.abs(l),Math.abs(r));l/=m;r/=m;
+  return [toPwm(l),toPwm(r)];
+}
+function compute(){
+  if(other)return {l:0,r:0,src:'OTHER'};
+  if(estop){if(idle())estop=false;else return {l:0,r:0,src:'STOP'};}
+  var thr=0,str=0,src='key';
+  if(joy.on){thr=joy.y;str=joy.x;src='touch';}
+  else if(tilt.hold&&tilt.ready){thr=tilt.thr;str=tilt.str;src='tilt';}
+  else{thr=(K.up?1:0)-(K.down?1:0);str=(K.right?1:0)-(K.left?1:0);}
+  var p=mix(thr,str);
+  return {l:p[0],r:p[1],src:src};
+}
+
+/* ============================== 傾き（重力ベクトル方式） ==============================
+ * deviceorientation(beta,gamma) から端末座標系の重力方向 d を求める。
+ *   d = ( sinγ·cosβ , −sinβ , −cosγ·cosβ )    ※端末座標: x=右 y=上 z=画面から手前
+ * 「画面の上方向 up」「右方向 right」を端末座標で決め、押した瞬間の d0 からの変化を
+ *   右傾き s = (d−d0)·right
+ *   前傾き f = (d−d0)·normalize(right × d0)
+ * で取る。f の軸を right×d0 とすることで、縦持ち（画面が垂直）でも水平持ち（お盆）でも
+ * 「画面の上端を奥へ倒す」が常に前進になる。画面の向き(縦/横)は up/right の取り方で吸収する。 */
+function dot(a,b){return a[0]*b[0]+a[1]*b[1]+a[2]*b[2];}
+function cross(a,b){return [a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];}
+function norm(a){var n=Math.sqrt(dot(a,a))||1;return [a[0]/n,a[1]/n,a[2]/n];}
+function gravityFromEuler(betaDeg,gammaDeg){
+  var b=betaDeg*D2R,g=gammaDeg*D2R;
+  return [Math.sin(g)*Math.cos(b),-Math.sin(b),-Math.cos(g)*Math.cos(b)];
+}
+function orientFamily(d0){
+  var t=(screen.orientation&&screen.orientation.type)||'';
+  if(t.indexOf('landscape')===0)return 'landscape';
+  if(t.indexOf('portrait')===0)return 'portrait';
+  var w=window.orientation;
+  if(typeof w==='number')return Math.abs(w)===90?'landscape':'portrait';
+  return Math.abs(d0[0])>Math.abs(d0[1])?'landscape':'portrait';
+}
+/* 端末座標での「画面の上方向」。画面の向きの符号(±)はOSの報告値ではなく重力から決める
+ * （OSは重力に合わせて向きを選ぶので、画面の下＝重力方向）。判定不能なら null。 */
+function screenUp(d0){
+  var fam=orientFamily(d0);
+  if(fam==='portrait'){
+    if(Math.abs(d0[1])>=0.15)return [0,d0[1]<0?1:-1,0];
+    return [0,1,0];                       /* ほぼ水平に持つ縦画面: 通常の向きとみなす */
+  }
+  if(Math.abs(d0[0])>=0.15)return [d0[0]<0?1:-1,0,0];
+  return null;                            /* 水平に近い横画面は符号が決められない */
+}
+function onOri(e){
+  if(e.beta==null||e.gamma==null)return;
+  var d=gravityFromEuler(e.beta,e.gamma);
+  if(tilt.d){var a=0.4;d=[tilt.d[0]+(d[0]-tilt.d[0])*a,tilt.d[1]+(d[1]-tilt.d[1])*a,tilt.d[2]+(d[2]-tilt.d[2])*a];}
+  tilt.d=d;tilt.seen=true;tilt.n++;
+  if(tilt.hold&&tilt.ready)tiltUpdate();
+}
+function axisOut(deg){
+  var a=Math.abs(deg);if(a<TILT_DZ)return 0;
+  var x=Math.min(1,(a-TILT_DZ)/(Math.max(S.range,TILT_DZ+1)-TILT_DZ));
+  return (deg<0?-1:1)*Math.pow(x,1.2);
+}
+function tiltCompute(d,d0,right,ef){
+  var dd=[d[0]-d0[0],d[1]-d0[1],d[2]-d0[2]];
+  var s=Math.asin(clamp(dot(dd,right),-1,1))*R2D;
+  var f=Math.asin(clamp(dot(dd,ef),-1,1))*R2D;
+  return {thr:axisOut(f)*(S.inv?-1:1),str:axisOut(s)};
+}
+function tiltUpdate(){var o=tiltCompute(tilt.d,tilt.d0,tilt.right,tilt.ef);tilt.thr=o.thr;tilt.str=o.str;}
+function holdStart(){
+  if(!tilt.d){setMsg('傾きデータがまだ届いていません。端末を少し動かしてください。');return;}
+  var d0=tilt.d.slice(),up=screenUp(d0);
+  if(!up){setMsg('スマホを少し立てて持ってください（横画面で水平に近いと向きを判定できません）。');return;}
+  tilt.right=cross(up,[0,0,1]);          /* 画面の右 = up × z */
+  tilt.ef=norm(cross(tilt.right,d0));
+  tilt.d0=d0;tilt.thr=0;tilt.str=0;tilt.ready=true;tilt.hold=true;setMsg('');
+  $('hold').classList.add('on');
+}
+function holdEnd(){tilt.hold=false;tilt.ready=false;tilt.thr=tilt.str=0;$('hold').classList.remove('on');}
+
+/* ============================== 送信 ============================== */
+var inflight=null,rtt=0,lastOk=0,moving=false,burst=0;
+function send(l,r,force){
+  if(inflight){if(!force)return;try{inflight.abort();}catch(e){}}
+  var ac=new AbortController();inflight=ac;
+  var to=setTimeout(function(){ac.abort();},400),t0=performance.now();
+  fetch('/rcmd?l='+l+'&r='+r,{cache:'no-store',signal:ac.signal})
+   .then(function(res){if(!res.ok)throw 0;return res.json();})
+   .then(function(){rtt=performance.now()-t0;lastOk=Date.now();})
+   .catch(function(){})
+   .then(function(){clearTimeout(to);if(inflight===ac)inflight=null;});
+}
+/* 動かしている間だけ送る。アイドル中は何も送らない（ライントレース等の他の制御を邪魔しない）。
+ * 離した直後は停止を3回送って取りこぼしに備える（サーバ側にもデッドマンがある）。 */
+function tick(){
+  var c=compute();
+  if(c.l||c.r){burst=0;moving=true;send(c.l,c.r,false);}
+  else if(moving){send(0,0,true);if(++burst>=3){moving=false;burst=0;}}
+  $('out').textContent=(c.l||c.r)?('出力 L '+c.l+' / R '+c.r+'  ['+c.src+']'):(c.src==='STOP'?'STOP（全ての入力を離すと解除）':(other?'別のロボットです（上の赤いボタンで確認）':'停止中'));
+}
+function panic(){K.up=K.down=K.left=K.right=0;joy.on=false;joy.x=joy.y=0;padReset();holdEnd();
+  if(moving){send(0,0,true);}}
+function doStop(){estop=true;panic();send(0,0,true);moving=true;burst=0;}
+
+/* ============================== 状態表示 ============================== */
+function fmtTof(v){return v>=0?(v+'mm'):(v===-2?'***':'---');}
+/* 同じWiFiに複数台いると、IPの入れ替わりやブックマーク違いで別のロボットを動かしてしまう。
+ * このアドレスで前回操縦したロボットの名前を覚えておき、違っていたら止めて確認する。 */
+function checkRobot(name){
+  if(!name||name===robot)return;
+  var prev=robot;
+  if(!prev)try{prev=localStorage.getItem('rcRobot')||'';}catch(e){}
+  robot=name;$('rname').textContent=name;document.title=name+' RC';
+  if(prev&&prev!==name){
+    panic();other=true;
+    $('other').textContent='⚠ 前回（'+prev+'）とは別のロボット（'+name+'）です。これを操縦するなら、ここをタップ';
+    $('other').classList.remove('hide');
+  }else rememberRobot();
+}
+function rememberRobot(){other=false;$('other').classList.add('hide');try{localStorage.setItem('rcRobot',robot);}catch(e){}}
+$('other').addEventListener('click',rememberRobot);
+function poll(){
+  fetch('/rcstat',{cache:'no-store'}).then(function(r){return r.json();}).then(function(s){
+    lastOk=Date.now();checkRobot(s.name);
+    $('tof').textContent=fmtTof(s.tof);$('tof2').textContent=fmtTof(s.tof2);
+    $('c2').classList.toggle('near',s.tof2>=0&&s.guard_en&&s.tof2<s.guard_dmin);
+    $('bat').textContent=s.vbat>0?(s.vbat/1000).toFixed(2)+'V':'--';
+    $('rssi').textContent=s.rssi;
+  }).catch(function(){});
+}
+function connUI(){
+  var age=Date.now()-lastOk,d=$('dot'),c=$('conn');
+  if(age>2500){d.className='dot';c.textContent='切断';}
+  else if(rtt>250||age>1200){d.className='dot lag';c.textContent='遅延';}
+  else{d.className='dot ok';c.textContent='接続 '+Math.round(rtt)+'ms';}
+}
+
+/* ============================== ジョイスティック ============================== */
+var pad=$('pad'),knob=$('knob');
+function padReset(){joy.on=false;joy.x=joy.y=0;pad.classList.remove('on');knob.style.transform='';}
+function padMove(e){
+  var r=pad.getBoundingClientRect(),R=r.width/2,
+      x=(e.clientX-(r.left+R))/R,y=-(e.clientY-(r.top+R))/R,m=Math.hypot(x,y);
+  var dz=0.08;if(m<dz){x=0;y=0;m=0;}
+  /* 半径の90%で全開（パッドの縁まで指を持っていかなくても最大出力にできる） */
+  x*=1.11;y*=1.11;m*=1.11;if(m>1){x/=m;y/=m;}
+  joy.x=x;joy.y=y;
+  knob.style.transform='translate('+(x*R*0.62)+'px,'+(-y*R*0.62)+'px)';
+}
+pad.addEventListener('pointerdown',function(e){e.preventDefault();pad.setPointerCapture(e.pointerId);joy.on=true;pad.classList.add('on');padMove(e);});
+pad.addEventListener('pointermove',function(e){if(joy.on){e.preventDefault();padMove(e);}});
+['pointerup','pointercancel','lostpointercapture'].forEach(function(t){pad.addEventListener(t,padReset);});
+pad.addEventListener('contextmenu',function(e){e.preventDefault();});
+
+/* ============================== 傾きUI ============================== */
+function setMsg(h){$('tiltmsg').innerHTML=h;}
+var secure=window.isSecureContext&&('DeviceOrientationEvent' in window);
+function tiltUnavailableMsg(){
+  if(location.protocol==='http:'){
+    return 'この画面（HTTP）ではスマホの傾きセンサーが使えません。<br>'+
+      '<a href="https://'+location.hostname+'/rc">https://'+location.hostname+'/rc</a> を開いてください。'+
+      '初回は証明書の警告が出ます（「詳細」→「このサイトにアクセス」/「続行」）。';
+  }
+  return 'このブラウザでは傾きセンサーを利用できません。';
+}
+var tiltOn=false;
+function startTilt(){
+  if(tiltOn)return;tiltOn=true;
+  window.addEventListener('deviceorientation',onOri);
+  $('tiltEnable').classList.add('hide');$('hold').classList.remove('hide');
+  setTimeout(function(){if(!tilt.seen)setMsg('傾きデータが届きません。端末にセンサーが無いか、ブラウザ設定で許可されていません。');},1500);
+}
+function needsPermission(){return typeof DeviceOrientationEvent!=='undefined'&&typeof DeviceOrientationEvent.requestPermission==='function';}
+function enableTilt(){
+  if(!secure){setMsg(tiltUnavailableMsg());return;}
+  if(needsPermission()){
+    /* iOS: 許可ダイアログはユーザーのタップ操作の中でしか出せない（OSの必須仕様） */
+    DeviceOrientationEvent.requestPermission().then(function(r){
+      tilt.perm=(r==='granted')?'許可':'拒否';
+      if(r==='granted')startTilt();
+      else setMsg('傾きセンサーの許可が拒否されました。Safariを完全に終了してから開き直し、「許可」を押してください。');
+    }).catch(function(){setMsg('許可の取得に失敗しました。ページを開き直して、ボタンを直接タップしてください。');});
+  }else{tilt.perm='不要';startTilt();}
+}
+$('tiltEnable').addEventListener('click',enableTilt);
+var hold=$('hold');
+hold.addEventListener('pointerdown',function(e){e.preventDefault();hold.setPointerCapture(e.pointerId);holdStart();});
+['pointerup','pointercancel','lostpointercapture'].forEach(function(t){hold.addEventListener(t,holdEnd);});
+hold.addEventListener('contextmenu',function(e){e.preventDefault();});
+
+/* ============================== モード・設定UI ============================== */
+function setMode(m){
+  S.mode=m;save();panic();
+  $('tab-touch').classList.toggle('on',m==='touch');$('tab-tilt').classList.toggle('on',m==='tilt');
+  $('pane-touch').classList.toggle('hide',m!=='touch');$('pane-tilt').classList.toggle('hide',m!=='tilt');
+  if(m==='tilt'&&!secure)setMsg(tiltUnavailableMsg());
+}
+$('tab-touch').addEventListener('click',function(){setMode('touch');});
+$('tab-tilt').addEventListener('click',function(){setMode('tilt');});
+function bindRange(id,key,unit){
+  var el=$('s-'+id),o=$('o-'+id);el.value=S[key];o.textContent=S[key]+unit;
+  el.addEventListener('input',function(){S[key]=+el.value;o.textContent=S[key]+unit;save();});
+  el.addEventListener('change',function(){el.blur();});
+}
+bindRange('power','power','%');bindRange('steer','steer','%');bindRange('range','range','°');
+$('s-inv').checked=!!S.inv;$('s-inv').addEventListener('change',function(){S.inv=$('s-inv').checked;save();});
+function addPower(d){S.power=clamp(S.power+d,30,100);$('s-power').value=S.power;$('o-power').textContent=S.power+'%';save();}
+
+$('stop').addEventListener('pointerdown',function(e){e.preventDefault();doStop();});
+
+/* クロー: サーボ移動に約1秒かかり、その間サーバは他の要求を処理できない（走行中は使えない） */
+var clawBusy=false;
+function claw(a){
+  if(clawBusy||other)return;clawBusy=true;$('clawO').disabled=$('clawC').disabled=true;
+  fetch('/rcclaw?a='+a,{cache:'no-store'}).catch(function(){}).then(function(){
+    clawBusy=false;$('clawO').disabled=$('clawC').disabled=false;});
+}
+$('clawO').addEventListener('click',function(){claw('open');});
+$('clawC').addEventListener('click',function(){claw('close');});
+
+/* ============================== カメラ ============================== */
+var cam=$('cam'),camOn=false,camTimer=null;
+function camSrc(){
+  /* HTTPSページからHTTP(:81)を読むとmixed contentでブロックされるため、HTTPSでは同一オリジンの/streamを使う */
+  var base=(location.protocol==='https:')?'/stream':('http://'+location.hostname+':81/stream');
+  return base+'?t='+Date.now();
+}
+function camStart(){camOn=true;cam.src=camSrc();$('camoff').classList.add('hide');S.cam=true;save();}
+function camStop(){camOn=false;cam.removeAttribute('src');$('camoff').classList.remove('hide');S.cam=false;save();}
+cam.addEventListener('error',function(){if(camOn){clearTimeout(camTimer);camTimer=setTimeout(function(){if(camOn)cam.src=camSrc();},2000);}});
+$('camtog').addEventListener('click',function(){camOn?camStop():camStart();});
+
+/* ============================== キーボード ============================== */
+var KEYMAP={ArrowUp:'up',KeyW:'up',ArrowDown:'down',KeyS:'down',ArrowLeft:'left',KeyA:'left',ArrowRight:'right',KeyD:'right'};
+window.addEventListener('keydown',function(e){
+  var k=KEYMAP[e.code];
+  if(k){e.preventDefault();K[k]=1;return;}
+  switch(e.code){
+    case 'Space':case 'KeyX':case 'Escape':e.preventDefault();doStop();break;
+    case 'KeyO':if(!e.repeat)claw('open');break;
+    case 'KeyC':if(!e.repeat)claw('close');break;
+    case 'Equal':case 'NumpadAdd':case 'BracketRight':if(!e.repeat)addPower(10);break;
+    case 'Minus':case 'NumpadSubtract':case 'BracketLeft':if(!e.repeat)addPower(-10);break;
+  }
+});
+window.addEventListener('keyup',function(e){var k=KEYMAP[e.code];if(k){e.preventDefault();K[k]=0;}});
+
+/* ============================== 失敗安全 ============================== */
+document.addEventListener('visibilitychange',function(){if(document.hidden)panic();});
+window.addEventListener('pagehide',panic);
+window.addEventListener('blur',panic);
+
+/* ============================== 起動 ============================== */
+(function(){
+  var wl=null;
+  function lock(){try{if(navigator.wakeLock)navigator.wakeLock.request('screen').then(function(l){wl=l;}).catch(function(){});}catch(e){}}
+  document.addEventListener('click',function once(){lock();document.removeEventListener('click',once);});
+  document.addEventListener('visibilitychange',function(){if(!document.hidden&&wl)lock();});
+})();
+/* ============================== 傾き操作の導入 ==============================
+ * 傾きセンサーはHTTPS必須・iOSは許可タップ必須（どちらもブラウザ/OSの仕様で回避不可）。
+ * 迷わせないために: HTTPで開いたスマホには案内画面を出し、HTTPSでは傾きを最初から選び、
+ * 許可が不要なAndroid等は押さなくても自動で有効にする。 */
+var coarse=(window.matchMedia&&matchMedia('(pointer:coarse)').matches);
+function secureNow(){return !!window.isSecureContext&&('DeviceOrientationEvent' in window);}
+function gateSkipped(){try{return sessionStorage.getItem('rcGateSkip')==='1';}catch(e){return false;}}
+function gateSteps(){
+  var ua=navigator.userAgent||'',ios=/iPhone|iPad|iPod/.test(ua)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+  var warn=ios
+    ?'「このコネクションはプライベートではありません」と出たら <b>「詳細を表示」→「このWebサイトを閲覧」</b>（もう一度「閲覧」を押す）'
+    :'「接続は非公開ではありません」と出たら <b>「詳細設定」→「'+location.hostname+' にアクセスする（安全ではありません）」</b>';
+  var perm=ios?'開いたら「傾き」タブ → <b>「傾きセンサーを有効にする」</b> → ダイアログで<b>「許可」</b>'
+              :'開いたら「傾き」タブ → 緑のボタンを押している間だけ走行します';
+  return ['下の青いボタンを押す',warn+'<br>（初回だけです。ロボットのIPが変わるとまた出ます）',perm];
+}
+function gateCheck(){
+  var show=location.protocol==='http:'&&!secureNow()&&coarse&&!gateSkipped();
+  $('gate').classList.toggle('hide',!show);
+  if(show){
+    $('gatesteps').innerHTML=gateSteps().map(function(t){return '<li>'+t+'</li>';}).join('');
+    $('gatego').href='https://'+location.host+'/rc';
+  }
+  return show;
+}
+$('gateskip').addEventListener('click',function(){try{sessionStorage.setItem('rcGateSkip','1');}catch(e){}gateCheck();});
+function diagUI(){
+  var d=$('tiltdiag');if(!d)return;
+  var ok=function(b){return b?'○':'×';};
+  d.textContent='HTTPS '+ok(location.protocol==='https:')+'  セキュア '+ok(!!window.isSecureContext)+
+    '  センサーAPI '+ok('DeviceOrientationEvent' in window)+'  許可 '+tilt.perm+'  データ '+tilt.n+'件';
+}
+
+setMode(S.mode);
+if(S.cam)camStart();else camStop();
+gateCheck();
+/* HTTPSで開いたスマホは、保存済みの選択が無ければ傾きを初期選択にする */
+if(location.protocol==='https:'&&coarse&&secure&&!savedHasMode)setMode('tilt');
+/* 許可ダイアログが不要な環境(Android等)は、押さなくても傾きを有効にする */
+if(secure&&!needsPermission()){tilt.perm='不要';startTilt();}
+setInterval(diagUI,500);
+setInterval(tick,100);setInterval(poll,500);setInterval(connUI,300);poll();
+
+/* テスト用に内部関数を公開（動作には影響しない） */
+window.__rc={checkRobot:checkRobot,S:S,K:K,joy:joy,tilt:tilt,mix:mix,compute:compute,gravityFromEuler:gravityFromEuler,screenUp:screenUp,
+  tiltCompute:tiltCompute,gateCheck:gateCheck,startTilt:startTilt,holdStart:holdStart,holdEnd:holdEnd,onOri:onOri,cross:cross,norm:norm,dot:dot,doStop:doStop};
+})();
+</script>
+</body>
+</html>

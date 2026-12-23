@@ -5,8 +5,11 @@ idf_component_register(
         "wifi/wifi_manager.c"
         "channels/telegram/telegram_bot.c"
         "channels/telegram/telegram_owner.c"
+        "channels/telegram/telegram_cmd.c"
         "channels/feishu/feishu_bot.c"
         "llm/llm_proxy.c"
+        "llm/llm_models.c"
+        "llm/llm_error.c"
         "agent/agent_loop.c"
         "agent/context_builder.c"
         "memory/memory_store.c"
@@ -32,6 +35,11 @@ idf_component_register(
         "web/telemetry.c"
         "web/dashboard_server.c"
         "web/cam_stream_server.c"
+        "web/rc_server.c"
+        "web/rc_identity.c"
+        "web/rc_cert.c"
+        "web/setup_server.c"
+        "web/setup_check.c"
         "tools/tool_tof.c"
         "tools/tool_speak.c"
         "tools/tool_sensors.c"
@@ -39,8 +47,11 @@ idf_component_register(
     INCLUDE_DIRS
         "."
         "web"
+    EMBED_TXTFILES
+        "web/rc_page.html"
+        "web/setup_page.html"
     REQUIRES
-        nvs_flash esp_wifi esp_netif esp_http_client esp_http_server
+        nvs_flash esp_wifi esp_netif esp_http_client esp_http_server esp_https_server
         esp_https_ota esp_event json spiffs console vfs app_update esp-tls
         esp_timer esp_websocket_client esp_driver_gpio esp_driver_i2c
         espressif__esp32-camera espressif__esp_jpeg

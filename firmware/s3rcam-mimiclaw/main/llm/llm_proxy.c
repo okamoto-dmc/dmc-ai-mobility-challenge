@@ -1,4 +1,5 @@
 #include "llm_proxy.h"
+#include "llm/llm_models.h"
 #include "mimi_config.h"
 #include "proxy/http_proxy.h"
 
@@ -10,17 +11,35 @@
 #include "esp_heap_caps.h"
 #include "nvs.h"
 #include "cJSON.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 
 static const char *TAG = "llm";
 
 #define LLM_API_KEY_MAX_LEN 320
-#define LLM_MODEL_MAX_LEN   64
+#define LLM_MODEL_MAX_LEN   LLM_MODEL_ID_MAX
 #define LLM_DUMP_MAX_BYTES   (16 * 1024)
 #define LLM_DUMP_CHUNK_BYTES 320
 
 static char s_api_key[LLM_API_KEY_MAX_LEN] = {0};
 static char s_model[LLM_MODEL_MAX_LEN] = MIMI_LLM_DEFAULT_MODEL;
 static char s_provider[16] = MIMI_LLM_PROVIDER_DEFAULT;
+
+/* 設定はTelegramや設定ページ（別タスク）から変えられる。通信中に書き換わらないよう、
+ * リクエストごとに s_req_* へ写してから使う（llm_chat_tools を呼ぶのはエージェントのタスクだけ）。 */
+static SemaphoreHandle_t s_cfg_lock = NULL;
+static char s_req_api_key[LLM_API_KEY_MAX_LEN] = {0};
+static char s_req_model[LLM_MODEL_MAX_LEN] = {0};
+
+static void cfg_lock(void)
+{
+    if (s_cfg_lock) xSemaphoreTake(s_cfg_lock, portMAX_DELAY);
+}
+
+static void cfg_unlock(void)
+{
+    if (s_cfg_lock) xSemaphoreGive(s_cfg_lock);
+}
 
 static void llm_log_payload(const char *label, const char *payload)
 {
@@ -219,6 +238,8 @@ static const char *llm_api_path(void)
 
 esp_err_t llm_proxy_init(void)
 {
+    if (!s_cfg_lock) s_cfg_lock = xSemaphoreCreateMutex();
+
     /* Start with build-time defaults */
     if (MIMI_SECRET_API_KEY[0] != '\0') {
         safe_copy(s_api_key, sizeof(s_api_key), MIMI_SECRET_API_KEY);
@@ -249,6 +270,17 @@ esp_err_t llm_proxy_init(void)
             safe_copy(s_provider, sizeof(s_provider), provider_tmp);
         }
         nvs_close(nvs);
+    }
+
+    /* 大文字や空白が混じったまま保存されたモデル名を直す（APIは小文字しか受け付けない） */
+    if (!provider_is_openai()) {
+        char fixed[LLM_MODEL_MAX_LEN];
+        if (llm_model_normalize(s_model, fixed, sizeof(fixed))) {
+            safe_copy(s_model, sizeof(s_model), fixed);
+        } else {
+            ESP_LOGW(TAG, "Saved model name '%s' is not valid, using %s", s_model, MIMI_LLM_DEFAULT_MODEL);
+            safe_copy(s_model, sizeof(s_model), MIMI_LLM_DEFAULT_MODEL);
+        }
     }
 
     if (!provider_is_supported(s_provider)) {
@@ -288,13 +320,13 @@ static esp_err_t llm_http_direct(const char *post_data, resp_buf_t *rb, int *out
     esp_http_client_set_method(client, HTTP_METHOD_POST);
     esp_http_client_set_header(client, "Content-Type", "application/json");
     if (provider_is_openai()) {
-        if (s_api_key[0]) {
+        if (s_req_api_key[0]) {
             char auth[LLM_API_KEY_MAX_LEN + 16];
-            snprintf(auth, sizeof(auth), "Bearer %s", s_api_key);
+            snprintf(auth, sizeof(auth), "Bearer %s", s_req_api_key);
             esp_http_client_set_header(client, "Authorization", auth);
         }
     } else {
-        esp_http_client_set_header(client, "x-api-key", s_api_key);
+        esp_http_client_set_header(client, "x-api-key", s_req_api_key);
         esp_http_client_set_header(client, "anthropic-version", MIMI_LLM_API_VERSION);
     }
     esp_http_client_set_post_field(client, post_data, strlen(post_data));
@@ -323,7 +355,7 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
             "Authorization: Bearer %s\r\n"
             "Content-Length: %d\r\n"
             "Connection: close\r\n\r\n",
-            llm_api_path(), llm_api_host(), s_api_key, body_len);
+            llm_api_path(), llm_api_host(), s_req_api_key, body_len);
     } else {
         hlen = snprintf(header, sizeof(header),
             "POST %s HTTP/1.1\r\n"
@@ -333,7 +365,7 @@ static esp_err_t llm_http_via_proxy(const char *post_data, resp_buf_t *rb, int *
             "anthropic-version: %s\r\n"
             "Content-Length: %d\r\n"
             "Connection: close\r\n\r\n",
-            llm_api_path(), llm_api_host(), s_api_key, MIMI_LLM_API_VERSION, body_len);
+            llm_api_path(), llm_api_host(), s_req_api_key, MIMI_LLM_API_VERSION, body_len);
     }
 
     if (proxy_conn_write(conn, header, hlen) < 0 ||
@@ -567,6 +599,18 @@ void llm_response_free(llm_response_t *resp)
     }
     resp->call_count = 0;
     resp->tool_use = false;
+    cJSON_Delete(resp->content);
+    resp->content = NULL;
+}
+
+/* 失敗の理由を resp に残し、呼び出し側に返すエラーコードをそのまま返す */
+static esp_err_t llm_fail(llm_response_t *resp, llm_fail_t fail, int status,
+                          const char *body, esp_err_t err)
+{
+    resp->fail = fail;
+    llm_error_describe(fail, status, body, s_req_model,
+                       resp->error_text, sizeof(resp->error_text));
+    return err;
 }
 
 esp_err_t llm_chat_tools(const char *system_prompt,
@@ -576,11 +620,18 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 {
     memset(resp, 0, sizeof(*resp));
 
-    if (s_api_key[0] == '\0') return ESP_ERR_INVALID_STATE;
+    cfg_lock();
+    safe_copy(s_req_api_key, sizeof(s_req_api_key), s_api_key);
+    safe_copy(s_req_model, sizeof(s_req_model), s_model);
+    cfg_unlock();
+
+    if (s_req_api_key[0] == '\0') {
+        return llm_fail(resp, LLM_FAIL_NO_KEY, 0, NULL, ESP_ERR_INVALID_STATE);
+    }
 
     /* Build request body (non-streaming) */
     cJSON *body = cJSON_CreateObject();
-    cJSON_AddStringToObject(body, "model", s_model);
+    cJSON_AddStringToObject(body, "model", s_req_model);
     if (provider_is_openai()) {
         cJSON_AddNumberToObject(body, "max_completion_tokens", MIMI_LLM_MAX_TOKENS);
     } else {
@@ -616,17 +667,17 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 
     char *post_data = cJSON_PrintUnformatted(body);
     cJSON_Delete(body);
-    if (!post_data) return ESP_ERR_NO_MEM;
+    if (!post_data) return llm_fail(resp, LLM_FAIL_NO_MEM, 0, NULL, ESP_ERR_NO_MEM);
 
     ESP_LOGI(TAG, "Calling LLM API with tools (provider: %s, model: %s, body: %d bytes)",
-             s_provider, s_model, (int)strlen(post_data));
+             s_provider, s_req_model, (int)strlen(post_data));
     llm_log_payload("LLM tools request", post_data);
 
     /* HTTP call */
     resp_buf_t rb;
     if (resp_buf_init(&rb, MIMI_LLM_STREAM_BUF_SIZE) != ESP_OK) {
         free(post_data);
-        return ESP_ERR_NO_MEM;
+        return llm_fail(resp, LLM_FAIL_NO_MEM, 0, NULL, ESP_ERR_NO_MEM);
     }
 
     int status = 0;
@@ -637,13 +688,17 @@ esp_err_t llm_chat_tools(const char *system_prompt,
         ESP_LOGE(TAG, "HTTP request failed: %s", esp_err_to_name(err));
         llm_log_payload("LLM tools partial response", rb.data);
         resp_buf_free(&rb);
-        return err;
+        /* EAGAIN = 接続はできたが、時間内に返事が来なかった */
+        llm_fail_t why = (err == ESP_ERR_HTTP_EAGAIN || err == ESP_ERR_TIMEOUT) ? LLM_FAIL_TIMEOUT
+                       : (err == ESP_ERR_NO_MEM) ? LLM_FAIL_NO_MEM : LLM_FAIL_CONNECT;
+        return llm_fail(resp, why, 0, NULL, err);
     }
 
     llm_log_payload("LLM tools raw response", rb.data);
 
     if (status != 200) {
         ESP_LOGE(TAG, "API error %d: %.500s", status, rb.data ? rb.data : "");
+        llm_fail(resp, status > 0 ? LLM_FAIL_HTTP : LLM_FAIL_CONNECT, status, rb.data, ESP_FAIL);
         resp_buf_free(&rb);
         return ESP_FAIL;
     }
@@ -654,7 +709,7 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 
     if (!root) {
         ESP_LOGE(TAG, "Failed to parse API response JSON");
-        return ESP_FAIL;
+        return llm_fail(resp, LLM_FAIL_PARSE, 0, NULL, ESP_FAIL);
     }
 
     if (provider_is_openai()) {
@@ -712,7 +767,12 @@ esp_err_t llm_chat_tools(const char *system_prompt,
         }
     } else {
         /* stop_reason */
+        llm_fail_t empty_reason = LLM_FAIL_EMPTY;
         cJSON *stop_reason = cJSON_GetObjectItem(root, "stop_reason");
+        if (cJSON_IsString(stop_reason)) {
+            if (strcmp(stop_reason->valuestring, "max_tokens") == 0) empty_reason = LLM_FAIL_MAX_TOKENS;
+            if (strcmp(stop_reason->valuestring, "refusal") == 0) empty_reason = LLM_FAIL_REFUSAL;
+        }
         if (stop_reason && cJSON_IsString(stop_reason)) {
             resp->tool_use = (strcmp(stop_reason->valuestring, "tool_use") == 0);
         }
@@ -779,6 +839,26 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 
                 resp->call_count++;
             }
+
+            /* ツールを使う途中では、thinkingブロックも含めて受け取ったまま返す必要がある
+             * （Claude 5系は既定で考えてから答える）。上限を超えて実行しない tool_use だけは除く。 */
+            if (resp->tool_use) {
+                resp->content = cJSON_DetachItemFromObject(root, "content");
+                int seen = 0;
+                for (cJSON *b = resp->content->child, *next; b; b = next) {
+                    next = b->next;
+                    cJSON *btype = cJSON_GetObjectItem(b, "type");
+                    if (!cJSON_IsString(btype) || strcmp(btype->valuestring, "tool_use") != 0) continue;
+                    if (++seen > resp->call_count) {
+                        cJSON_Delete(cJSON_DetachItemViaPointer(resp->content, b));
+                    }
+                }
+            }
+        }
+
+        /* 通信は成功したが、参加者に見せる本文もツール呼び出しも無い */
+        if (!resp->tool_use && resp->text_len == 0) {
+            llm_fail(resp, empty_reason, status, NULL, ESP_OK);
         }
     }
 
@@ -793,30 +873,63 @@ esp_err_t llm_chat_tools(const char *system_prompt,
 
 /* ── NVS helpers ──────────────────────────────────────────────── */
 
-esp_err_t llm_set_api_key(const char *api_key)
+static esp_err_t nvs_save_llm_str(const char *key, const char *value)
 {
     nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_API_KEY, api_key));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
+    esp_err_t err = nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs);
+    if (err != ESP_OK) return err;
+    err = nvs_set_str(nvs, key, value);
+    if (err == ESP_OK) err = nvs_commit(nvs);
     nvs_close(nvs);
+    if (err != ESP_OK) ESP_LOGE(TAG, "Saving %s failed: %s", key, esp_err_to_name(err));
+    return err;
+}
 
+esp_err_t llm_set_api_key(const char *api_key)
+{
+    if (!api_key || strlen(api_key) >= LLM_API_KEY_MAX_LEN) return ESP_ERR_INVALID_ARG;
+    esp_err_t err = nvs_save_llm_str(MIMI_NVS_KEY_API_KEY, api_key);
+    if (err != ESP_OK) return err;
+
+    cfg_lock();
     safe_copy(s_api_key, sizeof(s_api_key), api_key);
+    cfg_unlock();
     ESP_LOGI(TAG, "API key saved");
     return ESP_OK;
 }
 
 esp_err_t llm_set_model(const char *model)
 {
-    nvs_handle_t nvs;
-    ESP_ERROR_CHECK(nvs_open(MIMI_NVS_LLM, NVS_READWRITE, &nvs));
-    ESP_ERROR_CHECK(nvs_set_str(nvs, MIMI_NVS_KEY_MODEL, model));
-    ESP_ERROR_CHECK(nvs_commit(nvs));
-    nvs_close(nvs);
+    char fixed[LLM_MODEL_MAX_LEN];
+    if (provider_is_openai()) {
+        safe_copy(fixed, sizeof(fixed), model);
+    } else if (!llm_model_normalize(model, fixed, sizeof(fixed))) {
+        ESP_LOGW(TAG, "Not a Claude model ID: %s", model ? model : "");
+        return ESP_ERR_INVALID_ARG;
+    }
+    esp_err_t err = nvs_save_llm_str(MIMI_NVS_KEY_MODEL, fixed);
+    if (err != ESP_OK) return err;
 
-    safe_copy(s_model, sizeof(s_model), model);
-    ESP_LOGI(TAG, "Model set to: %s", s_model);
+    cfg_lock();
+    safe_copy(s_model, sizeof(s_model), fixed);
+    cfg_unlock();
+    ESP_LOGI(TAG, "Model set to: %s", fixed);
     return ESP_OK;
+}
+
+void llm_get_model(char *buf, size_t buf_len)
+{
+    cfg_lock();
+    safe_copy(buf, buf_len, s_model);
+    cfg_unlock();
+}
+
+bool llm_has_api_key(void)
+{
+    cfg_lock();
+    bool set = s_api_key[0] != '\0';
+    cfg_unlock();
+    return set;
 }
 
 esp_err_t llm_set_provider(const char *provider)
