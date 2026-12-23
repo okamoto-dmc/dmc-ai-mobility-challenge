@@ -14,7 +14,7 @@
 
 | ボード | 役割 |
 |---|---|
-| **ATOM S3R-CAM M12** | WiFi・ダッシュボード・カメラ・AIエージェント（`firmware/s3rcam-mimiclaw/`） |
+| **ATOM S3R-CAM**（カメラはGC0308版） | WiFi・ダッシュボード・カメラ・AIエージェント（`firmware/s3rcam-mimiclaw/`） |
 | **ATOM VoiceS3R** | モーター/サーボ/センサ制御＋**ライントレース制御エンジン(125Hz)**（`firmware/voices3r-bridge/`） |
 
 主な機能：ライントレース走行（信地旋回対応）、カメラFPV（自動再接続）、バッテリー電圧監視、
@@ -52,14 +52,16 @@ scripts/flash.ps1     同（Windows PowerShell）
 ## 使い方は3通り
 
 ### A) いちばん簡単：ブラウザで書き込み（ツールチェイン不要・**全OS共通**）
-1. **Chrome または Edge（Windows/Mac/Linux）** で公開ページの `webflash/index.html` を開く
-   （GitHub Pages公開後に有効。ローカルなら下記「ローカルで試す」参照）
+1. **Chrome または Edge（Windows/Mac/Linux）** で書き込みページを開く
+   **https://okamoto-dmc.github.io/dmc-ai-mobility-challenge/webflash/**
 2. カメラ付き基板＝S3R-CAM / Motion Base上＝VoiceS3R を、それぞれのボタンで書き込み
    - Windowsは**ドライバ不要**（ESP32-S3はネイティブUSB。COMポートとして自動認識）
-3. 起動後、WiFi設定用AP **「MimiClaw-Setup」** にスマホで繋ぎ、自分のWiFi(2.4GHz)を設定
+   - 途中の「Erase device」は**チェックを入れない**（入れると、保存済みのWiFi・AIキー・トークンが消える）
+3. 起動後、WiFi設定用のアクセスポイント **「MimiClaw-XXXX」**（XXXXは1台ごとに違う英数字）にスマホで繋ぎ、
+   自分のWiFi(2.4GHz)・AIキー・Telegramのボット用トークンを設定
 4. ロボットのIPにアクセス → ダッシュボード
 
-**ローカルで試す（GitHub Pages公開前）**
+**ネットにつながらない場所で使うとき（ローカルで開く）**
 ```bash
 # Mac/Linux:
 cd webflash && python3 -m http.server 8000
@@ -68,8 +70,11 @@ cd webflash ; python -m http.server 8000
 ```
 → Chrome/Edge で `http://localhost:8000`（Web Serialはlocalhostで動作）
 
-> ※配布バイナリは**WiFi・APIキー未設定**（＝秘密情報ゼロ）。基本機能はそのまま動きます。
-> AIエージェントまで使うにはCで再ビルド（下記C）。
+> ※配布バイナリには**WiFi・AIキー・トークンが入っていません**（＝秘密情報ゼロ）。上の設定画面で自分のものを入れれば、
+> **再ビルドなしでAIエージェントまで使えます**。キーとトークンが無くても、基本機能はそのまま動きます。
+> あとから直すときは、Telegramでロボットに `/settings` と送ります。Telegramが使えないときは、電源を
+> 「入れて3秒待って切る」を2回くり返し、3回目は入れたままにすると、設定用のアクセスポイントがもう一度出ます。
+> ⚠️ 書き込み直すと `SOUL.md`・`MEMORY.md`・会話の履歴は最初の状態に戻ります（WiFi・キー・トークンは残ります）。
 
 ### B) 完成バイナリを esptool で書き込み
 `<PORT>` は **Windows=`COM3`等 / Mac=`/dev/cu.usbmodem…` / Linux=`/dev/ttyACM0`等**。
@@ -88,7 +93,7 @@ esptool --chip esp32s3 -p <PORT> write_flash 0x0 webflash/voices3r/voices3r-merg
 ```
 > Windowsで `esptool` が見つからない場合は `python -m esptool ...` と書き換えてください。
 
-### C) ソースからビルド（カスタマイズ・AI機能を使う場合）
+### C) ソースからビルド（カスタマイズする場合）
 これが**主催機を完全再現**する方法です。詳細は `docs/参加者向け_ロボット再現ガイド_forClaude.md`。
 
 **S3R-CAM（ESP-IDF v5.5）** — [ESP-IDF導入: Windowsは公式インストーラ / Mac/Linuxは `install.sh`](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/)
@@ -118,7 +123,7 @@ idf.py -p <PORT> flash        # PORT= Windows:COM3 / Mac:/dev/cu.usbmodem… 。
   --build-path ./vb firmware/voices3r-bridge/ATOM_VoiceS3R_Motion_Bridge.ino
 "$ARDUINO_CLI" upload  --fqbn esp32:esp32:m5stack_atoms3 --port <PORT> --input-dir ./vb
 ```
-必要ライブラリ：**M5Unified**、**VL53L0X（Pololu）**、**M5Chain**（M5Stack Chain ToF用、トライアル機能）。
+必要ライブラリ：**M5Unified**、**VL53L1X（Pololu）**（下段ToF）、**VL53L0X（Pololu）**（上段ToF）、**M5Chain**（M5Stack Chain ToF用、トライアル機能）。
 > GUIのArduino IDEで `firmware/voices3r-bridge/ATOM_VoiceS3R_Motion_Bridge.ino` を開き、ボード
 > `M5Stack-ATOMS3` を選んで「書き込み」ボタンでもOK（Windowsユーザーはこちらが簡単）。
 
@@ -137,7 +142,9 @@ idf.py -p <PORT> flash        # PORT= Windows:COM3 / Mac:/dev/cu.usbmodem… 。
 ---
 
 ## 秘密情報について（このリポジトリは安全）
-- 実際のWiFiパスワード・APIキーは **`mimi_secrets.h`（.gitignore済み・非同梱）** にのみ置きます。
+- ブラウザ書き込み版では、WiFiパスワード・AIキー・トークンは**設定画面から入れ、ロボットの中にだけ保存**されます。
+- ソースからビルドするときの秘密情報は **`mimi_secrets.h`（.gitignore済み・非同梱）** にのみ置きます。
+- スマホ操縦（HTTPS）の鍵と証明書は、**ロボットごとに初回起動時に端末内で作ります**。共通の鍵はリポジトリにも配布バイナリにも入っていません。
 - リポジトリには **`mimi_secrets.h.example`（空テンプレート）** のみ。配布バイナリも秘密ゼロでビルド。
 - 自分の鍵を入れて再ビルドした `mimi_secrets.h` は**絶対にコミットしない**でください。
 
