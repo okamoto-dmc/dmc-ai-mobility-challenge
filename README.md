@@ -165,6 +165,6 @@ idf.py -p <PORT> flash        # PORT= Windows:COM3 / Mac:/dev/cu.usbmodem… 。
 - 🔁 **改変版の公開義務**: 改変を加えて配布・共有する場合は、変更後のソースを公開する必要があります
 - 🔗 **同一ライセンスの継承**: 改変版も必ず同じ CC BY-NC-SA 4.0 で公開してください
 
-⚠️ **本リポジトリは複数ライセンスの複合構成です**。土台となっている **mimiclaw**（Ziboyan Wang氏によるMITライセンスのOSS）は `firmware/s3rcam-mimiclaw/LICENSE` にオリジナルのMITライセンスをそのまま残しています。MITはサブライセンスを許容するため上記CC BY-NC-SAとの併用自体は問題ありませんが、**mimiclawそのものの素のコードは引き続きMIT（商用利用可）であり、この上位ライセンス表示によって覆されるものではありません**。ESP-IDF・esp32-camera等のEspressifコンポーネント（Apache 2.0）、M5Unified・VL53L0X・M5Chainライブラリ（MIT）、esp-web-tools（Apache 2.0、CDN参照のみ）も同梱・利用しています。詳細な帰属表示は[LICENSE](LICENSE)のNOTICESを参照してください。
+⚠️ **本リポジトリは複数ライセンスの複合構成です**。土台となっている **mimiclaw**（Ziboyan Wang氏によるMITライセンスのOSS）は `firmware/s3rcam-mimiclaw/LICENSE` にオリジナルのMITライセンスをそのまま残しています。MITはサブライセンスを許容するため上記CC BY-NC-SAとの併用自体は問題ありませんが、**mimiclawそのものの素のコードは引き続きMIT（商用利用可）であり、この上位ライセンス表示によって覆されるものではありません**。ESP-IDF・esp32-camera等のEspressifコンポーネント（Apache 2.0）、esp_new_jpeg（ESPRESSIF MIT License：Espressif製品での利用に限る）、M5Unified・VL53L0X・M5Chainライブラリ（MIT。VL53L0XのST由来部分はBSD 3-Clause）、VL53L1Xライブラリ（BSD 3-Clause）、esp-web-tools（Apache 2.0、CDN参照のみ）も同梱・利用しています。詳細な帰属表示は[LICENSE](LICENSE)のNOTICESを参照してください。
 
 Happy hacking! 🏁

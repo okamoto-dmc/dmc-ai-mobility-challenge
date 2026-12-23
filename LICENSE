@@ -23,8 +23,9 @@ This repository is a combined work. It contains:
      unmodified/underlying mimiclaw code itself is not revoked by that: anyone
      can still obtain mimiclaw from its original source under plain MIT terms,
      including for commercial use. See NOTICES below for the full list of
-     third-party components (all MIT / Apache-2.0, no copyleft) built into the
-     compiled binaries under `webflash/`.
+     third-party components (MIT, Apache-2.0, BSD-3-Clause and the Espressif
+     MIT License; no copyleft) built into the compiled binaries under
+     `webflash/`.
 
 **The CC BY-NC-SA 4.0 terms below apply to item (1), this project's own
 original material and its combined distribution as a whole. They do not
@@ -81,11 +82,23 @@ are listed here to satisfy their attribution/notice requirements.
   ESP-IDF (Espressif)            Apache License 2.0
   espressif/esp32-camera         Apache License 2.0
   espressif/esp_websocket_client Apache License 2.0
+  espressif/esp_jpeg             Apache License 2.0 (includes TJpgDec by ChaN)
+  espressif/esp_new_jpeg         ESPRESSIF MIT License,
+                                 Copyright (c) 2024 Espressif Systems (Shanghai) Co., Ltd.
+                                 (permission is granted for use on Espressif
+                                 products; this firmware runs on the ESP32-S3)
   FreeRTOS (used within ESP-IDF) MIT License
                                  (compiled into the webflash/s3rcam/*.bin images)
 
   M5Unified / M5GFX (M5Stack)    MIT License
-  VL53L0X Arduino Library        MIT License, Copyright (c) Pololu Corporation
+  VL53L1X Arduino Library        BSD 3-Clause License,
+                                 Copyright (c) 2017, STMicroelectronics
+                                 Copyright (c) 2018-2022, Pololu Corporation
+                                 (full notice below)
+  VL53L0X Arduino Library        MIT License, Copyright (c) 2017-2022 Pololu Corporation;
+                                 portions derived from the ST VL53L0X API under the
+                                 BSD 3-Clause License, Copyright (c) 2016,
+                                 STMicroelectronics International N.V. (full notice below)
   M5Chain (M5Stack)              MIT License, Copyright (c) 2026 M5Stack Technology CO LTD
                                  (compiled into the webflash/voices3r/*.bin images)
 
@@ -93,6 +106,40 @@ are listed here to satisfy their attribution/notice requirements.
                                  (loaded at runtime from unpkg.com by
                                  webflash/index.html; not vendored into this
                                  repository)
+
+BSD 3-Clause notice (VL53L1X Arduino Library, and the ST-derived portions of
+the VL53L0X Arduino Library; for VL53L0X read "STMicroelectronics" in clause 3
+and the copyright line above):
+
+  Copyright (c) 2017, STMicroelectronics
+  Copyright (c) 2018-2022, Pololu Corporation
+  All Rights Reserved
+
+  Redistribution and use in source and binary forms, with or without
+  modification, are permitted provided that the following conditions are met:
+
+  1. Redistributions of source code must retain the above copyright notice,
+     this list of conditions and the following disclaimer.
+
+  2. Redistributions in binary form must reproduce the above copyright notice,
+     this list of conditions and the following disclaimer in the documentation
+     and/or other materials provided with the distribution.
+
+  3. Neither the name of the copyright holder nor the names of its
+     contributors may be used to endorse or promote products derived from this
+     software without specific prior written permission.
+
+  THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+  AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+  IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+  ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+  LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+  CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+  SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+  INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+  CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+  ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+  POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 
